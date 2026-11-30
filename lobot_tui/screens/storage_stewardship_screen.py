@@ -4,7 +4,6 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
-import yaml
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -53,8 +52,14 @@ def _days_since(ts: str) -> int | None:
 
 
 def _load_username_to_lab() -> dict:
-    """Invert runtime_setting.yaml's nodeaccess map: username -> lab."""
+    """Invert runtime_setting.yaml's nodeaccess map: username -> lab.
+
+    yaml is imported here, not at the top: without PyYAML in the venv only the
+    LAB column is lost (it shows "—"), instead of lobot-tui failing to start.
+    """
     try:
+        import yaml
+
         data = yaml.safe_load(_RUNTIME_SETTING_YAML.read_text()) or {}
     except Exception:
         return {}
