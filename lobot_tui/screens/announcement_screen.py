@@ -228,6 +228,7 @@ class AnnouncementScreen(ModalScreen):
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=REPO_DIR,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )

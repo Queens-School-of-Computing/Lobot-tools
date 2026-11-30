@@ -1,12 +1,16 @@
 """LobotApp: root Textual application."""
 
+import tempfile
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 from textual.app import App
 from textual.widgets import Label
 
-from .config import APP_TITLE, THEME_FILE
+from .config import APP_TITLE, DEV_MODE, LOG_DIR, THEME_FILE
 from .data.collector import ServiceCollector
+from .data.demo import DemoCollector
 from .data.job_manager import BackgroundJobManager, JobCompleted
 from .screens.main_screen import MainScreen
 from .themes import THEME_NAMES, THEMES
@@ -25,7 +29,7 @@ class LobotApp(App):
             self.register_theme(theme)
         self.theme = self._load_theme()
 
-        self._collector = ServiceCollector(poster=self)
+        self._collector = DemoCollector(poster=self) if DEV_MODE else ServiceCollector(poster=self)
         self.job_manager = BackgroundJobManager()
         self._cat_frame_idx = 0
         self._cat_last_key = ""
@@ -33,6 +37,52 @@ class LobotApp(App):
         main = MainScreen(self._collector)
         self.push_screen(main)
         self._collector.start()
+
+    # ── crashes ───────────────────────────────────────────────────────────────
+
+    crash_path: Path | None = None
+    _worker_errors = 0
+
+    def _write_crash_log(self, error: BaseException) -> Path | None:
+        """Save the traceback to LOG_DIR (or a temp dir) so it survives the screen being cleared."""
+        parts = ["".join(traceback.format_exception(error))]
+        inner = getattr(error, "error", None)  # WorkerFailed: the exception the worker raised
+        if isinstance(inner, BaseException):
+            parts.append("\nThe worker's own exception:\n" + "".join(traceback.format_exception(inner)))
+        parts.append(f"\nScreen stack: {[type(s).__name__ for s in self.screen_stack]}\n")
+        name = f"lobot-tui-crash-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+        for directory in (LOG_DIR, Path(tempfile.gettempdir()) / "lobot-tui"):
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / name
+                path.write_text("".join(parts))
+                return path
+            except OSError:
+                continue
+        return None
+
+    def _handle_exception(self, error: Exception) -> None:
+        """An unexpected error: write a crash log first. A failed background worker
+        (a bug in one screen) is reported and lobot-tui carries on; anything else
+        stops the app as usual, and __main__ says where the log is."""
+        try:
+            path = self._write_crash_log(error)
+        except Exception:
+            path = None
+        from textual.worker import WorkerFailed
+
+        if isinstance(error, WorkerFailed) and self._worker_errors < 5:
+            self._worker_errors += 1
+            inner = getattr(error, "error", error)
+            self.notify(
+                f"Something went wrong ({type(inner).__name__}: {str(inner)[:120]}). "
+                f"lobot-tui carries on; details in {path or 'the crash log'}.",
+                severity="error",
+                timeout=20,
+            )
+            return
+        self.crash_path = path
+        super()._handle_exception(error)
 
     def get_theme_variable_defaults(self) -> dict[str, str]:
         # Default values (lobot dark); individual themes override via Theme.variables.

@@ -4,6 +4,7 @@ import asyncio
 import os
 from datetime import datetime
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -53,7 +54,9 @@ class LogsScreen(Screen):
             )
             yield Label("", id="top-bar-cat", markup=False)
         yield TricolourStripe("▄")
-        yield RichLog(id="screen-log", highlight=True, markup=True, wrap=True)
+        # markup=False: pod log lines are raw text. With markup on, "[notice] …" lost its
+        # bracketed part and a line such as "[/opt/conda]" raised MarkupError mid-stream.
+        yield RichLog(id="screen-log", highlight=True, markup=False, wrap=True)
         yield Label("", id="screen-footer")
 
     def on_mount(self) -> None:
@@ -111,8 +114,10 @@ class LogsScreen(Screen):
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                limit=1024 * 1024,  # allow long log lines (default 64 KiB raises)
             )
             if not self._paused:
                 footer.update(_FOOTER_LIVE)
@@ -124,7 +129,10 @@ class LogsScreen(Screen):
                 else:
                     log.write(line)
         except Exception as e:
-            log.write(f"[red]Error: {e}[/]")
+            log.write(Text(f"Error: {e}", style="red"))
+            # stop kubectl, or the wait below never returns (logs -f runs forever)
+            if self._proc and self._proc.returncode is None:
+                self._proc.terminate()
         finally:
             if self._proc:
                 await self._proc.wait()

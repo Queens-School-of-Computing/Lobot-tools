@@ -15,12 +15,12 @@ HELP_TEXT = f"""
 ## Global
 | Key | Action |
 |-----|--------|
-| `q` | Quit (press twice to confirm) |
-| `R` | Force refresh all data |
+| `q` | Quit (press twice to confirm). A running background job keeps going after you quit |
 | `Tab` | Cycle panel focus: Resources → Nodes → Pods |
 | `?` | This help screen |
 | `G` | Full guide — opens `lobot-tui.md` in a scrollable viewer with table of contents |
-| `T` | Cycle theme (lobot → tricolour → …) — persisted across sessions |
+| `T` | Cycle theme — persisted across sessions (only `lobot` is enabled at present) |
+| `C` | Config viewer — live `config.yaml` / `config-env.yaml` |
 | `` ` `` | Command console (history + errors) |
 | `b` | Background jobs panel (live output of running tool) |
 | `Escape` | Return focus to pod table (from filter input) |
@@ -35,6 +35,9 @@ HELP_TEXT = f"""
 | `l` | View pod logs (kubectl logs -f) |
 | `x` | Exec bash into pod (kubectl exec -it) |
 | `d` / `Enter` | Describe pod (kubectl describe pod) |
+| `D` | Diagnose pod (`jhub-pod-diag.sh`) |
+| `i` | LV info for the pod's volume (`lv-manage.sh`) |
+| `E` | Expand the pod's volume |
 | `X` | Delete pod (press twice to confirm) |
 | `N` | Cycle namespace |
 | Click header | Sort by column (click again to reverse) |
@@ -50,7 +53,11 @@ HELP_TEXT = f"""
 | `c` | Cordon node (press twice to confirm) |
 | `u` | Uncordon node (press twice to confirm) |
 | `w` | Drain node (press twice to confirm) |
+| `P` | Prune untagged images on the node (check first, then remove) |
+| `R` | Generate the resource HTML (spawn-page hardware card) for the node |
 | Click header | Sort by column (click again to reverse) |
+
+> The second press must be on the same pod or node as the first: if the highlighted row changed in between (the tables refresh every few seconds), the first press is cancelled and you're asked again.
 
 > Node operations (`c`, `u`, `w`, `n`) always apply to the parent node regardless of which disk sub-row is selected. The control plane is protected from cordon/drain.
 
@@ -70,9 +77,11 @@ HELP_TEXT = f"""
 | `3` | apply-config (confirm required) |
 | `4` | sync-groups |
 | `5` | hub upgrade & restart — JupyterHub |
-| `6` | Edit announcement.yaml + push to GitHub |
+| `6` | Announcement editor (save & push not yet enabled) |
+| `7` | LV tool — PVC picker for volumes whose pod isn't running |
+| `8` | Storage stewardship — PVC / Longhorn usage, delete idle volumes |
 
-> Tool actions run as background jobs. Only one job runs at a time. Press `b` to return to the dashboard while the job continues.
+> Tool actions `1`–`5` run as background jobs. Only one job runs at a time. Press `b` to return to the dashboard while the job continues. A job runs on its own: it keeps going if you quit lobot-tui or lose the connection, and its output is written to `{LOG_DIR}/lobot-tui-job-<name>-<timestamp>.log`.
 
 ## Background Jobs Panel
 | Key | Action |
@@ -87,6 +96,7 @@ HELP_TEXT = f"""
 | Key | Action |
 |-----|--------|
 | `Escape` (×2) / `q` | Return to main screen (`Escape` needs two presses) |
+| `Escape` / `q` while a command is running | Asks first: press again within 3 s to stop it (cordon, drain, delete…) |
 | `s` | Save output to {LOG_DIR}/lobot-tui-*.log |
 | `Ctrl-D` / `exit` | Exit exec shell (exec screen only) |
 
@@ -95,6 +105,13 @@ HELP_TEXT = f"""
 |-----|--------|
 | Scroll up | Pause live stream (new lines buffered, not displayed) |
 | `l` | Resume stream — flush buffered lines and scroll to bottom |
+
+## Storage Stewardship (`8`)
+| Key | Action |
+|-----|--------|
+| `f` | Filter by username |
+| `x` / `Delete` | Delete the PVC, its PV and Longhorn volume (press twice). Refused while the volume is attached |
+| Click header | Sort by column |
 
 ## Announcement Editor
 | Key | Action |

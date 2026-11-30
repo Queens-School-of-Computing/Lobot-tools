@@ -202,6 +202,12 @@ class NodeTableWidget(Widget):
             cursor_row = table.cursor_row
         except Exception:
             cursor_row = 0
+        # Follow the highlighted node (or disk sub-row) by name, not by row number:
+        # sorting by CPU/GPU/status reorders rows on every refresh.
+        selected = None
+        if 0 <= cursor_row < len(self._row_entries):
+            sel_node, sel_disk = self._row_entries[cursor_row]
+            selected = (sel_node.name, sel_disk.name if sel_disk else None)
 
         table.clear()
         self._row_entries = []
@@ -338,6 +344,12 @@ class NodeTableWidget(Widget):
         total_rows = len(self._row_entries)
         if total_rows > 0:
             row = min(cursor_row, total_rows - 1)
+            if selected is not None:
+                keys = [(n.name, d.name if d else None) for n, d in self._row_entries]
+                if selected in keys:
+                    row = keys.index(selected)
+                elif (selected[0], None) in keys:  # its disk row went away: stay on the node
+                    row = keys.index((selected[0], None))
             try:
                 table.move_cursor(row=row)
             except Exception:

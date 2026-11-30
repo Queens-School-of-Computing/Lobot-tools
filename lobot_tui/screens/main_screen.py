@@ -15,6 +15,8 @@ from textual.widgets import DataTable, Input, Label, Static
 
 from ..actions.definitions import ACTIONS_BY_KEY
 from ..config import (
+    CONTROL_PLANE,
+    DEV_MODE,
     IS_DEV,
     JUPYTERHUB_NAMESPACE,
     NS_FILTERS_FILE,
@@ -25,6 +27,7 @@ from ..data.collector import ClusterStateUpdated, ServiceCollector
 from ..data.job_manager import JobCompleted
 from ..data.models import NodeInfo, PodInfo
 from ..themes import PRIMARY, SECONDARY
+from ..utils.tag_fetcher import get_worker_nodes
 from ..widgets.actions_panel import (
     HintClicked,
     LeftActionsWidget,
@@ -36,7 +39,7 @@ from ..widgets.node_table import NodeTableWidget
 from ..widgets.pod_table import PodTableWidget
 from ..widgets.status_bar import StatusBarWidget
 from .action_screen import ActionScreen
-from .action_wizard_screen import ActionWizardScreen
+from .action_wizard_screen import ActionWizardScreen, needs_nodes
 from .announcement_screen import AnnouncementScreen
 from .command_preview_screen import CommandPreviewScreen
 from .config_viewer_screen import ConfigViewerScreen
@@ -95,6 +98,7 @@ async def _fetch_namespaces() -> list[str]:
             "namespaces",
             "-o",
             "jsonpath={range .items[*]}{.metadata.name}{'\\n'}{end}",
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -108,6 +112,13 @@ async def _fetch_namespaces() -> list[str]:
     except Exception:
         pass
     return _NAMESPACES_DEFAULT
+
+
+def _env_badge() -> str:
+    """Top-bar badge: DEMO (made-up data, `--dev`), else the cluster this is."""
+    if DEV_MODE:
+        return "[bold black on #fabd0f] DEMO DATA [/]"
+    return "[bold yellow] DEV [/]" if IS_DEV else "[bold green] PROD [/]"
 
 
 class MainScreen(Screen):
@@ -168,7 +179,7 @@ class MainScreen(Screen):
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with Horizontal(id="top-bar"):
             yield Label(
-                f" [bold cyan]LOBOT[/]  {hostname}  {'[bold yellow]DEV[/]' if IS_DEV else '[bold green]PROD[/]'}  [dim]{now}[/]",
+                f" [bold cyan]LOBOT[/]  {hostname}  {_env_badge()}  [dim]{now}[/]",
                 id="top-bar-main",
                 markup=True,
             )
@@ -200,7 +211,7 @@ class MainScreen(Screen):
 
     def on_mount(self) -> None:
         self.set_interval(1, self._tick_clock)
-        asyncio.ensure_future(self._load_namespaces())
+        self.run_worker(self._load_namespaces(), group="namespaces")
         # Apply initial namespace and filter to pod table
         pod_table = self.query_one("#pod-table", PodTableWidget)
         pod_table.namespace = self._namespaces[self._ns_idx]
@@ -246,7 +257,7 @@ class MainScreen(Screen):
         else:
             stats = ""
 
-        badge = "[bold yellow] DEV [/]" if IS_DEV else "[bold green] PROD [/]"
+        badge = _env_badge()
         try:
             self.query_one("#top-bar-main", Label).update(
                 f" [bold {PRIMARY}]LOBOT[/]  [dim]{hostname}[/]  {badge}  [dim]{now}[/]{stats}"
@@ -273,17 +284,32 @@ class MainScreen(Screen):
 
     # ── Double-keypress confirmation ───────────────────────────────────────
 
-    def _require_confirm(self, key: str, description: str, action_fn: Callable) -> None:
-        """Prime on first press; execute on second press within 2 seconds."""
-        if self._pending_key == key:
+    def _require_confirm(
+        self,
+        key: str,
+        description: str,
+        action_fn: Callable,
+        target: str = "",
+        window: float = 2.0,
+    ) -> None:
+        """Prime on first press; execute on second press within `window` seconds.
+
+        `target` names what the action applies to (pod, node). The second press only
+        runs the action if it is for the same target as the first: the tables refresh
+        every few seconds, and the highlighted row can change between the two presses.
+        """
+        pending = (key, target)
+        if self._pending_key == pending:
             self._clear_pending()
             action_fn()
         else:
-            self._pending_key = key
+            if self._pending_key is not None and self._pending_key[0] == key:
+                description += " (the selection changed: this is a new request)"
+            self._pending_key = pending
             if self._pending_timer is not None:
                 self._pending_timer.stop()
-            self._pending_timer = self.set_timer(2.0, self._clear_pending)
-            self.notify(f"Press [{key}] again to confirm: {description}", timeout=2.0)
+            self._pending_timer = self.set_timer(window, self._clear_pending)
+            self.notify(rf"Press \[{key}] again to confirm: {description}", timeout=window)
 
     def _clear_pending(self) -> None:
         self._pending_key = None
@@ -371,7 +397,17 @@ class MainScreen(Screen):
     # ── Global actions ────────────────────────────────────────────────────
 
     def action_quit_app(self) -> None:
-        self._require_confirm("q", "quit lobot-tui", lambda: self.app.exit())
+        job = self.app.job_manager.current_job
+        if self.app.job_manager.is_running:
+            self._require_confirm(
+                "q",
+                f"quit lobot-tui. {job.title} keeps running on its own after you quit; "
+                f"its output goes to {job.log_path}",
+                lambda: self.app.exit(),
+                window=5.0,
+            )
+        else:
+            self._require_confirm("q", "quit lobot-tui", lambda: self.app.exit())
 
     def action_generate_resource(self) -> None:
         node = self._selected_node()
@@ -474,7 +510,7 @@ class MainScreen(Screen):
 
         # Restore saved filter for the new namespace (setting inp.value triggers on_input_changed)
         inp.value = self._ns_filters.get(ns, "")
-        asyncio.ensure_future(self._collector.force_refresh())
+        self.run_worker(self._collector.force_refresh(), exclusive=True, group="refresh")
 
     # ── Pod actions ───────────────────────────────────────────────────────
 
@@ -521,6 +557,7 @@ class MainScreen(Screen):
             "X",
             f"delete pod {pod.name}",
             lambda: self.app.push_screen(ActionScreen("delete-pod", argv, auto_close=True)),
+            target=f"{pod.namespace}/{pod.name}",
         )
 
     # ── Node actions ──────────────────────────────────────────────────────
@@ -528,6 +565,7 @@ class MainScreen(Screen):
     def _require_node(self) -> "NodeInfo | None":
         node = self._selected_node()
         if node is not None and node.is_control_plane:
+            self.notify("The control plane is protected: select a worker node.", severity="warning", timeout=3)
             return None
         return node
 
@@ -541,6 +579,7 @@ class MainScreen(Screen):
             lambda: self.app.push_screen(
                 ActionScreen("cordon", ["kubectl", "cordon", node.name], auto_close=True)
             ),
+            target=node.name,
         )
 
     def action_node_uncordon(self) -> None:
@@ -553,6 +592,7 @@ class MainScreen(Screen):
             lambda: self.app.push_screen(
                 ActionScreen("uncordon", ["kubectl", "uncordon", node.name], auto_close=True)
             ),
+            target=node.name,
         )
 
     def action_node_drain(self) -> None:
@@ -564,12 +604,14 @@ class MainScreen(Screen):
             "w",
             f"DRAIN {node.name} — evicts all pods!",
             lambda: self.app.push_screen(ActionScreen("drain", argv, auto_close=True)),
+            target=node.name,
         )
 
     def action_node_prune_images(self) -> None:
         node = self._require_node()
         if node is None:
-            self.notify("Select a worker node first.", severity="warning", timeout=3)
+            if self._selected_node() is None:  # (the control plane already said why)
+                self.notify("Select a worker node first.", severity="warning", timeout=3)
             return
         self.app.push_screen(
             PruneImagesScreen(node.name),
@@ -608,10 +650,7 @@ class MainScreen(Screen):
             return
 
         if action.fields or action.has_dry_run:
-            self.app.push_screen(
-                ActionWizardScreen(action),
-                callback=lambda result: self._on_wizard_result(result, action),
-            )
+            self.run_worker(self._open_wizard(action), exclusive=True, group="wizard")
         elif action.needs_confirm:
             # No wizard fields, but needs explicit confirmation — show command preview
             argv = action.build_command({})
@@ -624,6 +663,16 @@ class MainScreen(Screen):
             )
         else:
             self._launch_tool(action, action.build_command({}), action.working_dir)
+
+    async def _open_wizard(self, action) -> None:
+        """Fetch the node list in a thread (kubectl can be slow), then open the wizard."""
+        nodes = None
+        if needs_nodes(action):
+            nodes = await asyncio.to_thread(get_worker_nodes, CONTROL_PLANE, False)
+        self.app.push_screen(
+            ActionWizardScreen(action, worker_nodes=nodes),
+            callback=lambda result: self._on_wizard_result(result, action),
+        )
 
     def _launch_tool(self, action, argv, cwd) -> None:
         if self.app.job_manager.is_running:

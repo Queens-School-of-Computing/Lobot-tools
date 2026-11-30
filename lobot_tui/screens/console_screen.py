@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -49,9 +50,9 @@ class ConsoleScreen(Screen):
                 code_str = "[green]exit 0[/]"
             else:
                 code_str = f"[red]exit {code}[/]"
-            log.write(f"[dim]{entry['ts']}[/]  {code_str}  [bold]{entry['command']}[/]")
+            log.write(f"[dim]{entry['ts']}[/]  {code_str}  [bold]{escape(entry['command'])}[/]")
             for line in entry["lines"][-10:]:
-                log.write(f"  [dim]{line}[/]")
+                log.write(f"  [dim]{escape(line)}[/]")
             log.write("")
 
     def action_go_back(self) -> None:
