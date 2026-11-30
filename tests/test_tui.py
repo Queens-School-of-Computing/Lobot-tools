@@ -31,6 +31,7 @@ from lobot_tui.data.models import ClusterState, NodeInfo, PodInfo  # noqa: E402
 from lobot_tui.screens.action_screen import ActionScreen  # noqa: E402
 from lobot_tui.screens.logs_screen import LogsScreen  # noqa: E402
 from lobot_tui.screens.main_screen import MainScreen  # noqa: E402
+from lobot_tui.screens.splash_screen import SplashScreen  # noqa: E402
 from lobot_tui.screens.storage_stewardship_screen import StorageStewardshipScreen  # noqa: E402
 from lobot_tui.widgets.node_table import NodeTableWidget  # noqa: E402
 from lobot_tui.widgets.pod_table import PodTableWidget  # noqa: E402
@@ -48,6 +49,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(main_screen, "NS_FILTERS_FILE", tmp_path / "ns_filters.json")
     # never reach a real cluster from the namespace lookup
     monkeypatch.setattr(main_screen, "_fetch_namespaces", _no_namespaces)
+    monkeypatch.setenv("LOBOT_TUI_NO_SPLASH", "1")  # the splash would swallow the first key
     return tmp_path
 
 
@@ -283,3 +285,45 @@ async def test_demo_mode_and_crash_log(sandbox):
         crash = next((sandbox / "logs").glob("lobot-tui-crash-*.log"))
         assert "test crash in a worker" in crash.read_text()
         assert app.is_running  # a worker error is reported, not fatal
+
+
+# ── splash ─────────────────────────────────────────────────────────────────────
+
+
+async def test_splash_shows_then_any_key_skips_to_live_dashboard(sandbox, monkeypatch):
+    monkeypatch.delenv("LOBOT_TUI_NO_SPLASH")
+    app = app_mod.LobotApp()
+    async with app.run_test(size=(220, 60)) as pilot:
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, SplashScreen)
+        await pilot.pause(0.5)
+        # the dashboard underneath is already getting data
+        assert _main(app).query_one("#pod-table", PodTableWidget)._all_pods
+        await pilot.press("q")  # skips the splash; must not count as the first q of quit
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+        assert _main(app)._pending_key is None
+        assert app.is_running
+
+
+async def test_splash_closes_by_itself(sandbox, monkeypatch):
+    monkeypatch.delenv("LOBOT_TUI_NO_SPLASH")
+    monkeypatch.setattr(SplashScreen, "PRINT_SECONDS", 0.2)
+    monkeypatch.setattr(SplashScreen, "HOLD_SECONDS", 0.2)
+    app = app_mod.LobotApp()
+    async with app.run_test(size=(220, 60)) as pilot:
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, SplashScreen)
+        for _ in range(60):
+            await pilot.pause(0.1)
+            if isinstance(app.screen, MainScreen):
+                break
+        assert isinstance(app.screen, MainScreen)
+
+
+async def test_no_splash_when_the_terminal_is_too_small(sandbox, monkeypatch):
+    monkeypatch.delenv("LOBOT_TUI_NO_SPLASH")
+    app = app_mod.LobotApp()
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, MainScreen)

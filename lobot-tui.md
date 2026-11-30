@@ -190,6 +190,14 @@ python3 -m lobot_tui
 
 ---
 
+### Splash screen
+
+At startup lobot-tui shows the Queen's Computing logo, printed like an old dot-matrix printer, with a `LOBOT · JupyterHub GPU cluster · <host>` tagline — the same splash as kea-tui and dns-tui. The dashboard loads underneath while it plays, so nothing is lost. It closes by itself after about 3 seconds; any key or click skips it (that key does nothing else). It is skipped automatically when the terminal is too small for the logo. To turn it off:
+
+```bash
+LOBOT_TUI_NO_SPLASH=1 lobot-tui
+```
+
 ## Dashboard Layout
 
 ```
@@ -879,6 +887,7 @@ tools/lobot_tui/
   app.py                    Root Textual App class; owns job_manager; starts ServiceCollector
   config.py                 Cluster constants and paths (SERVICE_HOST, SERVICE_PORT, LONGHORN_INTERVAL)
   themes.py                 Textual Theme definitions (lobot, tricolour) + all Python-level colour constants
+  qsc_splash_art.py         Logo pixel art for the splash (copied from qsc-kea-dhcp; do not edit)
   requirements-tui.txt      Python dependencies (textual, aiofiles)
   data/
     models.py               Dataclasses: PodInfo, NodeInfo, DiskInfo, ResourceSummary, ClusterState (with to_dict/from_dict)
@@ -901,6 +910,7 @@ tools/lobot_tui/
     pod_context_menu_screen.py  Right-click / Enter context menu for pod actions
     announcement_screen.py  YAML editor + git push (save/push currently disabled)
     help_screen.py          Key binding reference
+    splash_screen.py        Queen's Computing logo splash at startup (as kea-tui / dns-tui)
     console_screen.py       Command history / debug console
     exec_screen.py          TTY handoff for kubectl exec
     lv_manage_screen.py     Longhorn volume info viewer — runs lv-manage.sh and renders ANSI output

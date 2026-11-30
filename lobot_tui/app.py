@@ -1,5 +1,7 @@
 """LobotApp: root Textual application."""
 
+import os
+import socket
 import tempfile
 import traceback
 from datetime import datetime
@@ -13,7 +15,8 @@ from .data.collector import ServiceCollector
 from .data.demo import DemoCollector
 from .data.job_manager import BackgroundJobManager, JobCompleted
 from .screens.main_screen import MainScreen
-from .themes import THEME_NAMES, THEMES
+from .screens.splash_screen import SplashScreen, splash_art
+from .themes import STRIPE_GOLD, THEME_NAMES, THEMES
 
 CSS_PATH = Path(__file__).parent / "styles" / "app.tcss"
 
@@ -37,6 +40,16 @@ class LobotApp(App):
         main = MainScreen(self._collector)
         self.push_screen(main)
         self._collector.start()
+        # The QSC logo splash (as kea-tui / dns-tui) on top while the dashboard loads underneath
+        if not os.environ.get("LOBOT_TUI_NO_SPLASH"):
+            art = splash_art(self.size.width, self.size.height)
+            if art:
+                host = socket.gethostname().split(".")[0]
+                tagline = [
+                    ("LOBOT", f"bold {STRIPE_GOLD}"),
+                    (f" · JupyterHub GPU cluster · {host}", "#b4aea8"),
+                ]
+                self.push_screen(SplashScreen(art, tagline))
 
     # ── crashes ───────────────────────────────────────────────────────────────
 
@@ -178,10 +191,17 @@ class LobotApp(App):
         self._bongo_hit(event.key)
 
     def on_cluster_state_updated(self, event) -> None:
-        try:
-            self.screen.post_message(event)
-        except Exception:
-            pass
+        # The dashboard always gets it, even under the splash or a sub-screen (it used to
+        # go only to the top screen, so the dashboard was stale on return); and the top
+        # screen too, if that's something else.
+        targets = [s for s in self.screen_stack if isinstance(s, MainScreen)]
+        if self.screen not in targets:
+            targets.append(self.screen)
+        for screen in targets:
+            try:
+                screen.post_message(event)
+            except Exception:
+                pass
 
     def on_job_completed(self, event: JobCompleted) -> None:
         for screen in self.screen_stack:

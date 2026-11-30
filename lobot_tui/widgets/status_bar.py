@@ -46,7 +46,7 @@ class StatusBarWidget(Widget):
         yield Label("", id="status-live")
         yield Label("", id="status-timestamps")
         yield Label(
-            " [dim][q]quit [R]refresh [?]help [Tab]focus[/]",
+            r" [dim]\[q] quit  \[?] help  \[Tab] focus[/]",  # \[ : "[q]" alone is read as a markup tag
             id="status-hint",
             markup=True,
         )
