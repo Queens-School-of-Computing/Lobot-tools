@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <!-- lobot-tui: a phone lays the page out at its own width (otherwise as a 980px desktop page, shrunk) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="{{ config.static.url }}css/xterm.css" />
+
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css?family=Roboto%20Mono"
+    />
+    <script>
+      // lobot-tui: watch what lobot-tui sends for its keyboard marker (an OSC sequence the terminal ignores), so a phone's
+      // keyboard only comes up for text boxes. Set up before textual.js opens its websocket.
+      (function () {
+        const Native = window.WebSocket;
+        const MARK = /\x1b\]7766;lobot-tui-keyboard=(on|off)\x07/g;
+        function scan(text) {
+          let m, last = null;
+          MARK.lastIndex = 0;
+          while ((m = MARK.exec(text))) last = m[1];
+          if (last && window.lobotTuiKeyboard) window.lobotTuiKeyboard(last === "on");
+        }
+        function Watched(url, protocols) {
+          const ws = protocols === undefined ? new Native(url) : new Native(url, protocols);
+          ws.addEventListener("message", function (e) {
+            const d = e.data;
+            if (typeof d === "string") scan(d);
+            else if (d instanceof ArrayBuffer) scan(new TextDecoder().decode(d));
+            else if (d && d.text) d.text().then(scan);
+          });
+          return ws;
+        }
+        Watched.prototype = Native.prototype;
+        Object.assign(Watched, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        window.WebSocket = Watched;
+      })();
+    </script>
+    <script src="{{ config.static.url }}js/textual.js"></script>
+    <style>
+      body {
+        background: #0c181f;
+      }
+
+      .dialog-container {
+        position: absolute;
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 10;
+        box-shadow: var(--shadow-elevation-high);
+      }
+      .shade {
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        background: #0c181f;
+        background-image: url("{{ config.static.url }}images/background.png");
+      }
+      .intro {
+        width: 640px;
+        height: 240px;
+        font-size: 16px;
+        z-index: 20;
+        font-family: "Roboto Mono", menlo, monospace;
+        text-align: center;
+        opacity: 1;
+        color: rgba(255, 255, 255, 0.95);
+        background-color: #12232d;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin: 32px;
+      }
+
+      body.-first-byte .intro-dialog,
+      body.-first-byte .intro-dialog .shade {
+        opacity: 0;
+        transition: opacity 0.3s ease-out;
+        display: none;
+      }
+
+      body .textual-terminal {
+        opacity: 0;
+        transition: opacity 0.3s ease-out;
+      }
+
+      body.-first-byte .textual-terminal {
+        opacity: 1;
+        transition: opacity 0.3s ease-out;
+      }
+
+      .intro svg {
+        padding-right: 16px;
+      }
+
+      body Button {
+        padding: 16px 32px;
+        background-color: #5e0ba7;
+        color: rgba(255, 255, 255, 0.95);
+        border: none;
+        font-family: "Roboto Mono", menlo, monospace;
+        margin: 16px;
+        display: block;
+      }
+
+      Button:hover {
+        background: #ac5af4;
+        cursor: pointer;
+      }
+
+      .closed-dialog {
+        opacity: 0;
+        display: none;
+      }
+
+      body.-closed .closed-dialog {
+        opacity: 1;
+        display: flex;
+      }
+
+      #start {
+        display: none;
+      }
+
+      #start.-delay {
+        display: flex;
+      }
+
+      /* lobot-tui: on a phone, the keyboard button (shown while a text box is selected) */
+      #lobot-tui-kbd {
+        position: fixed; right: 12px; bottom: 56px; z-index: 30; display: none;
+        width: 52px; height: 52px; border-radius: 26px; border: 2px solid #fabd0f;
+        background: #002452; color: #fabd0f; font-size: 26px; line-height: 1; padding: 0;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+      }
+      #lobot-tui-kbd.-show { display: block; }
+    </style>
+    <script>
+      function getStartUrl() {
+        const url = new URL(window.location.href);
+        const params = new URLSearchParams(url.search);
+        params.delete("delay");
+        return url.pathname + "?" + params.toString();
+      }
+      async function refresh() {
+        const ping_url = document.body.dataset.pingurl;
+        if (ping_url) {
+          await fetch(ping_url, {
+            method: "GET",
+            mode: "no-cors",
+          });
+        }
+        window.location.href = getStartUrl();
+      }
+    </script>
+  </head>
+  <body data-pingurl="{{ ping_url }}">
+    <div class="dialog-container intro-dialog">
+      <div class="shade"></div>
+      <div class="intro">
+        <svg
+          width="32px"
+          viewBox="0 0 2933 2261"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M2927.81 0H1677.1L1312.35 205.173H306.689L0.359375 434.921L204.029 893.177H735.972L644.784 2261H1060.36L1441.72 1974.97L2073.92 688.003H2334.4L2717.9 472.286L2927.81 0ZM1245.82 410.347L1276.32 277.656H330.85L153.929 410.347H1245.82ZM1229.16 482.83H100.972L251.134 820.694H813.449L722.26 2188.52H837.043L1229.16 482.83ZM1350.7 277.656L911.417 2188.52H1023.87L1662.19 615.52H2301.36L2451.52 277.656H1350.7ZM1460.19 205.173H2497.79L2733.69 72.4829H1696.09L1460.19 205.173Z"
+            fill="#ffffff"
+          />
+        </svg>
+
+        <div>{{ application.name or 'Textual Application' }}</div>
+        <button type="button" onClick="refresh()" id="start">Start</button>
+      </div>
+    </div>
+
+    <div class="dialog-container closed-dialog">
+      <div class="shade"></div>
+      <div class="intro">
+        <div class="message">Session ended.</div>
+        <button type="button" onClick="refresh()">Restart</button>
+      </div>
+    </div>
+
+    <div
+      id="terminal"
+      class="textual-terminal"
+      data-session-websocket-url="{{ app_websocket_url }}"
+      data-font-size="{{ font_size }}"
+    ></div>
+    <button type="button" id="lobot-tui-kbd" aria-label="Show the keyboard">⌨</button>
+    <script>
+      // lobot-tui, on top of textual-serve 1.1.3's page:
+      //  - a computer: the console takes the keyboard as soon as it's drawn, and when the window comes back to the
+      //    front (otherwise keys, and the key bar, wait for a click);
+      //  - a phone: the on-screen keyboard comes up only for lobot-tui's text boxes (lobot-tui says when one is
+      //    selected, and a keyboard button appears: tap it to type), and a swipe scrolls
+      //    whatever is under the finger.
+      (function () {
+        const touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+        const kbd = document.getElementById("lobot-tui-kbd");
+        function area() { return document.querySelector("#terminal textarea"); }
+        function drawn() { return document.body.classList.contains("-first-byte"); }
+
+        if (!touch) {
+          function grab() {
+            const t = area();
+            if (t && drawn()) { t.focus({ preventScroll: true }); return true; }
+            return false;
+          }
+          let tries = 0;
+          const timer = setInterval(function () { if (grab() || ++tries > 150) clearInterval(timer); }, 100);
+          window.addEventListener("focus", grab);
+          return;
+        }
+
+        // the keyboard: off unless a text box is selected
+        let wanted = false;
+        function setMode() {
+          const t = area();
+          if (t) t.setAttribute("inputmode", wanted ? "text" : "none");
+        }
+        new MutationObserver(setMode).observe(document.body, { childList: true, subtree: true });
+        window.lobotTuiKeyboardCalls = 0;
+        window.lobotTuiKeyboard = function (on) {
+          window.lobotTuiKeyboardCalls++;
+          wanted = on;
+          setMode();
+          kbd.classList.toggle("-show", on);
+        };
+        kbd.addEventListener("click", function () {
+          const t = area();
+          if (!t) return;
+          wanted = true;
+          setMode();
+          t.blur();
+          t.focus({ preventScroll: true });
+        });
+
+        // swipe to scroll: a moving finger becomes mouse-wheel steps where it is (a tap stays a tap)
+        let y0 = null, x0 = null, moved = false, acc = 0;
+        const STEP = 22;
+        document.addEventListener("touchstart", function (e) {
+          if (e.touches.length !== 1) return;
+          y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; moved = false; acc = 0;
+        }, { passive: true });
+        document.addEventListener("touchmove", function (e) {
+          if (y0 === null || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          const dy = y0 - t.clientY;
+          if (!moved && Math.abs(dy) < 8) return;
+          moved = true;
+          e.preventDefault();
+          acc += dy;
+          y0 = t.clientY;
+          const target = document.elementFromPoint(x0, t.clientY);
+          while (Math.abs(acc) >= STEP) {
+            const down = acc > 0;
+            acc -= down ? STEP : -STEP;
+            if (target) target.dispatchEvent(new WheelEvent("wheel", {
+              deltaY: down ? 100 : -100, deltaMode: 0, clientX: x0, clientY: t.clientY,
+              bubbles: true, cancelable: true }));
+          }
+        }, { passive: false });
+        document.addEventListener("touchend", function () { y0 = null; }, { passive: true });
+      })();
+    </script>
+  </body>
+</html>

@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -24,7 +25,7 @@ from ..config import (
     TOOLS_LOCKED,
 )
 from ..data.collector import ClusterStateUpdated, ServiceCollector
-from ..data.job_manager import JobCompleted
+from ..data.job_manager import JobBusy, JobCompleted, describe_holder
 from ..data.models import NodeInfo, PodInfo
 from ..themes import PRIMARY, SECONDARY
 from ..utils.tag_fetcher import get_worker_nodes
@@ -271,6 +272,7 @@ class MainScreen(Screen):
         """Refresh the running-job status in the actions panel hint bar."""
         job = self.app.job_manager.current_job
         if job is None or job.status != "running":
+            self._show_other_job()
             return
         elapsed = int((datetime.now() - job.start_time).total_seconds())
         mins, secs = divmod(elapsed, 60)
@@ -281,6 +283,24 @@ class MainScreen(Screen):
             )
         except Exception:
             pass
+
+    def _show_other_job(self) -> None:
+        """Another session's job, in the hint bar while it runs (checked once a second: a file lock)."""
+        other = self.app.job_manager.busy_elsewhere()
+        try:
+            panel = self.query_one("#right-actions", RightActionsWidget)
+        except Exception:
+            return
+        if other:
+            who = other.get("who") or "another session"
+            panel.set_job_status(
+                f"[yellow]● {escape(other.get('title') or 'a job')}[/]  "
+                f"[dim]running in another session ({escape(who)})[/]"
+            )
+            self._showing_other_job = True
+        elif getattr(self, "_showing_other_job", False):
+            panel.set_job_status(None)
+            self._showing_other_job = False
 
     # ── Double-keypress confirmation ───────────────────────────────────────
 
@@ -423,16 +443,8 @@ class MainScreen(Screen):
         if not result:
             return
         argv, output_path = result
-        if self.app.job_manager.is_running:
-            self.notify(
-                "A background job is already running — press [b] to view it.",
-                title="Job in progress",
-                severity="warning",
-                timeout=4.0,
-            )
-            return
-        self.app.job_manager.start(self.app, "generate-resource-html", argv, str(TOOLS_DIR))
-        self.app.push_screen(JobsScreen(output_path=output_path))
+        if self._start_job("generate-resource-html", argv, str(TOOLS_DIR)):
+            self.app.push_screen(JobsScreen(output_path=output_path))
 
     def action_show_help(self) -> None:
         self.app.push_screen(HelpScreen())
@@ -539,7 +551,7 @@ class MainScreen(Screen):
 
     def action_pod_exec(self) -> None:
         pod = self._require_pod()
-        if pod:
+        if pod and not self.app.needs_terminal("Exec into a pod (x)"):
             self.app.push_screen(ExecScreen(pod))
 
     def action_pod_diagnose(self) -> None:
@@ -631,14 +643,7 @@ class MainScreen(Screen):
         if not action:
             return
 
-        if self.app.job_manager.is_running:
-            job = self.app.job_manager.current_job
-            self.notify(
-                rf"{job.title} is running — press \[b] to view it.",
-                title="Job in progress",
-                severity="warning",
-                timeout=4.0,
-            )
+        if self._job_blocked():
             return
 
         if TOOLS_LOCKED and not action.has_dry_run:
@@ -675,17 +680,48 @@ class MainScreen(Screen):
         )
 
     def _launch_tool(self, action, argv, cwd) -> None:
-        if self.app.job_manager.is_running:
+        if self._start_job(action.name, argv, cwd):
+            self.app.push_screen(JobsScreen())
+
+    # ── One background job at a time, across every lobot-tui session ──────
+
+    def _job_blocked(self) -> bool:
+        """True, and says why, if a background job is running: this session's, or any other's."""
+        jm = self.app.job_manager
+        if jm.is_running:
             self.notify(
-                "A background job is already running — press [b] to view it.",
+                rf"{escape(jm.current_job.title)} is running — press \[b] to view it.",
                 title="Job in progress",
                 severity="warning",
                 timeout=4.0,
             )
-            return
-        self.app.job_manager.start(self.app, action.name, argv, cwd)
+            return True
+        other = jm.busy_elsewhere()
+        if other:
+            self._notify_other_job(other)
+            return True
+        return False
+
+    def _notify_other_job(self, holder: dict) -> None:
+        self.notify(
+            escape(describe_holder(holder))
+            + ". One background job at a time on this cluster, across every lobot-tui session.",
+            title="Job running in another session",
+            severity="warning",
+            timeout=10.0,
+        )
+
+    def _start_job(self, title: str, argv: list, cwd) -> bool:
+        """Start a background job; False (having said why) if one is already running anywhere."""
+        if self._job_blocked():
+            return False
+        try:
+            self.app.job_manager.start(self.app, title, argv, cwd)
+        except JobBusy as busy:  # another session started one since the check
+            self._notify_other_job(busy.holder)
+            return False
         self._update_job_indicator()
-        self.app.push_screen(JobsScreen())
+        return True
 
     def _on_wizard_result(self, result, action) -> None:
         if result is None:

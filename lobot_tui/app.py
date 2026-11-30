@@ -10,7 +10,8 @@ from pathlib import Path
 from textual.app import App
 from textual.widgets import Label
 
-from .config import APP_TITLE, DEV_MODE, LOG_DIR, THEME_FILE
+from .config import APP_TITLE, DEV_MODE, LOG_DIR, THEME_FILE, VIA_WEB, WEB_SIGNOUT
+from .data import command_log
 from .data.collector import ServiceCollector
 from .data.demo import DemoCollector
 from .data.job_manager import BackgroundJobManager, JobCompleted
@@ -37,6 +38,14 @@ class LobotApp(App):
         self._cat_frame_idx = 0
         self._cat_last_key = ""
         self._cat_reset_timer = None
+        command_log.note(f"lobot-tui started ({'web' if VIA_WEB else 'ssh'})")
+        if VIA_WEB:
+            # Textual's web driver starts the app unfocused and waits for the page to say otherwise; over ssh
+            # that message can arrive before the initial blur is handled, leaving keys asleep until a click
+            for delay in (1.0, 2.5, 5.0):
+                self.set_timer(delay, self._web_focus)
+            # a screen closing takes its text box with it, without a blur: check now and then too
+            self.set_interval(0.5, self._keyboard_sync)
         main = MainScreen(self._collector)
         self.push_screen(main)
         self._collector.start()
@@ -50,6 +59,71 @@ class LobotApp(App):
                     (f" · JupyterHub GPU cluster · {host}", "#b4aea8"),
                 ]
                 self.push_screen(SplashScreen(art, tagline))
+
+    # ── the web console (lobot-tui in a browser: LOBOT-TUI-WEB.md) ────────────
+
+    def needs_terminal(self, what: str) -> bool:
+        """True, and says so, if `what` can't work here: in the browser there's no terminal to hand over."""
+        if not VIA_WEB:
+            return False
+        self.notify(
+            f"{what} needs a terminal, so it isn't available in the browser. "
+            "ssh to the control plane and run lobot-tui there.",
+            severity="warning",
+            timeout=6,
+        )
+        return True
+
+    def _web_focus(self) -> None:
+        if not self.app_focus:
+            from textual import events
+
+            self.post_message(events.AppFocus())
+
+    def on_descendant_focus(self, event) -> None:
+        self._keyboard_sync()
+
+    def on_descendant_blur(self, event) -> None:
+        self._keyboard_sync()
+
+    def _keyboard_sync(self) -> None:
+        """Tell the page (web/templates/app_index.html) whether a text box is selected, so a phone's
+        keyboard only comes up for those: an OSC sequence the terminal ignores, which the page watches for."""
+        if not VIA_WEB or self._driver is None:
+            return
+        from textual.widgets import Input, TextArea
+
+        w = self.focused if self.app_focus else getattr(self, "_last_focused_on_app_blur", None)
+        on = isinstance(w, (Input, TextArea)) and not getattr(w, "read_only", False)
+        if getattr(self, "_keyboard_on", None) == on:
+            return
+        self._keyboard_on = on
+        try:
+            self._driver.write(f"\x1b]7766;lobot-tui-keyboard={'on' if on else 'off'}\x07")
+        except Exception:
+            pass
+
+    def exit(self, *args, **kwargs) -> None:
+        """In the browser, quitting also signs out: the page goes to the sign-out address (back to the
+        sign-in page), in the same tab."""
+        if VIA_WEB:
+            command_log.note("lobot-tui quit (web: signed out)")
+            try:
+                self.open_url(WEB_SIGNOUT, new_tab=False)
+            except Exception:
+                pass
+        super().exit(*args, **kwargs)
+
+    @staticmethod
+    def _browser_gone(error: BaseException) -> bool:
+        """The browser's connection is gone (tab closed mid-write, network lost): writing to it fails."""
+        seen = set()
+        while error is not None and id(error) not in seen:
+            seen.add(id(error))
+            if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                return True
+            error = getattr(error, "error", None) or error.__cause__ or error.__context__
+        return False
 
     # ── crashes ───────────────────────────────────────────────────────────────
 
@@ -78,6 +152,14 @@ class LobotApp(App):
         """An unexpected error: write a crash log first. A failed background worker
         (a bug in one screen) is reported and lobot-tui carries on; anything else
         stops the app as usual, and __main__ says where the log is."""
+        if VIA_WEB and self._browser_gone(error):
+            # not a crash: the tab was closed. Stop quietly; anything else would write to the closed
+            # connection again. (A running background job carries on: it doesn't depend on lobot-tui.)
+            try:
+                command_log.note("web console: the browser disconnected")
+            except Exception:
+                pass
+            os._exit(0)
         try:
             path = self._write_crash_log(error)
         except Exception:

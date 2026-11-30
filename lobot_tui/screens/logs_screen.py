@@ -165,7 +165,7 @@ class LogsScreen(Screen):
         self.app.pop_screen()
 
     def action_terminal_view(self) -> None:
-        if not self._log_lines:
+        if not self._log_lines or self.app.needs_terminal("Viewing in the terminal (t)"):
             return
         with self.app.suspend():
             os.system("clear")

@@ -81,7 +81,7 @@ HELP_TEXT = f"""
 | `7` | LV tool — PVC picker for volumes whose pod isn't running |
 | `8` | Storage stewardship — PVC / Longhorn usage, delete idle volumes |
 
-> Tool actions `1`–`5` run as background jobs. Only one job runs at a time. Press `b` to return to the dashboard while the job continues. A job runs on its own: it keeps going if you quit lobot-tui or lose the connection, and its output is written to `{LOG_DIR}/lobot-tui-job-<name>-<timestamp>.log`.
+> Tool actions `1`–`5` run as background jobs. Only one job runs at a time on the cluster, across every lobot-tui session (ssh and browser). Press `b` to return to the dashboard while the job continues. A job runs on its own: it keeps going if you quit lobot-tui or lose the connection, and its output is written to `{LOG_DIR}/lobot-tui-job-<name>-<timestamp>.log`.
 
 ## Background Jobs Panel
 | Key | Action |

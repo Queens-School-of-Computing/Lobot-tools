@@ -198,6 +198,13 @@ At startup lobot-tui shows the Queen's Computing logo, printed like an old dot-m
 LOBOT_TUI_NO_SPLASH=1 lobot-tui
 ```
 
+### In a browser
+
+lobot-tui also runs in a browser, for the tech staff, at **https://newsocdocs.cs.queensu.ca/lobot-tui/** (prod;
+`/lobot-tui/dev/` for lobot-dev), behind socdocs' sign-in like dns-tui and kea-tui. It's the same lobot-tui, on the
+control plane as croot; the audit log names the person signed in. `x` (exec) and `t` (raw terminal view) need a real
+terminal, so they aren't available there. Setup and troubleshooting: [LOBOT-TUI-WEB.md](LOBOT-TUI-WEB.md).
+
 ## Dashboard Layout
 
 ```
@@ -789,7 +796,7 @@ Tool actions 1–5 run as background jobs so the main dashboard remains usable d
 **Jobs run on their own.** Each job runs in its own session (process group) and writes its output to a log file, `/opt/Lobot/logs/lobot-tui-job-<name>-<timestamp>.log`, which the panel follows. So a job is not tied to lobot-tui: if you quit, or the SSH connection drops, the job carries on to the end and its full output is in that file. (Before 2026-11, quitting mid-job killed the job at its next line of output.) The jobs panel footer shows the file's path, and quitting with a job running tells you where it is. A job still running when lobot-tui exits is not followed by the next lobot-tui session; check its log file, e.g. `tail -f /opt/Lobot/logs/lobot-tui-job-image-pull-*.log`.
 
 **Safety rules:**
-- **Only one tool job runs at a time.** Pressing `1`–`5` while a job is active shows a warning naming the running job. The wizard does not open.
+- **Only one tool job runs at a time, across every lobot-tui on the cluster** (ssh and browser). Pressing `1`–`5` (or `R`) while a job is active shows a warning naming the running job, and for another session's job, who started it, when, and its output file. The wizard does not open. While another session's job runs, the dashboard's hint bar shows it. The lock is `/run/lock/lobot-tui-job.lock`, held by the job's own processes, so it lasts exactly as long as the job, even after the lobot-tui that started it has quit.
 - **`Escape` and `q` do nothing while a job is running** — they cannot accidentally dismiss the panel mid-run. Once the job finishes they work normally to close the panel.
 - **Killing a job requires double confirmation.** Press `k` once to arm (footer turns red with a 3-second countdown), then `k` again to confirm: SIGTERM goes to the job's whole process group, so the script and the commands it started all stop. Waiting lets the countdown expire with no effect.
 - **The indicator clears automatically** when a job completes, even if a different screen (pod logs, describe) is in the foreground — the main screen always receives the completion event.
@@ -838,7 +845,7 @@ Every command executed by the TUI is automatically recorded to a daily log file 
 
 The directory is created on first use. The file rotates at midnight (a new file is started each calendar day).
 
-Each entry records the timestamp, exit code, who ran it, and the full command. lobot-tui usually runs as the shared `croot` account, so "who" is `$SUDO_USER` if set, otherwise the login name, plus the address the SSH session came from. Background jobs (tool actions 1–5) get a `[started]` line when they start, with the path of their output file, so a job is on record even if lobot-tui exits before it finishes:
+Each entry records the timestamp, exit code, who ran it, and the full command. lobot-tui usually runs as the shared `croot` account, so "who" is `$SUDO_USER` if set, otherwise the login name, plus the address the SSH session came from; in the browser it's the name signed in on socdocs, e.g. `[aaron (web)]`. `[note]` lines record lobot-tui starting and quitting. Background jobs (tool actions 1–5) get a `[started]` line when they start, with the path of their output file, so a job is on record even if lobot-tui exits before it finishes:
 
 ```
 [2026-11-30 14:22:05] [exit 0] [croot@130.15.6.138] $ kubectl describe pod jupyter-alice -n jhub

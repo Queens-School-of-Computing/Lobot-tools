@@ -50,6 +50,7 @@ def sandbox(tmp_path, monkeypatch):
     # never reach a real cluster from the namespace lookup
     monkeypatch.setattr(main_screen, "_fetch_namespaces", _no_namespaces)
     monkeypatch.setenv("LOBOT_TUI_NO_SPLASH", "1")  # the splash would swallow the first key
+    monkeypatch.setattr(job_manager, "JOB_LOCK", tmp_path / "job.lock")  # never the real /run/lock one
     return tmp_path
 
 
@@ -327,3 +328,67 @@ async def test_no_splash_when_the_terminal_is_too_small(sandbox, monkeypatch):
     async with app.run_test(size=(80, 12)) as pilot:
         await pilot.pause(0.3)
         assert isinstance(app.screen, MainScreen)
+
+
+# ── one background job at a time, across sessions ────────────────────────────
+
+
+async def test_job_lock_spans_sessions_and_outlives_the_starter(sandbox):
+    """Session 1 starts a job and quits; session 2 can't start one until that job ends."""
+    app1 = app_mod.LobotApp()
+    async with app1.run_test(size=(220, 60)) as pilot:
+        await pilot.pause()
+        job = app1.job_manager.start(app1, "image-pull", ["sh", "-c", "sleep 2"], None)
+        await pilot.pause(0.5)
+    # session 1 has quit; its job still runs and still holds the lock
+    app2 = app_mod.LobotApp()
+    async with app2.run_test(size=(220, 60)) as pilot:
+        await pilot.pause()
+        holder = app2.job_manager.busy_elsewhere()
+        assert holder and holder["title"] == "image-pull" and holder["log"] == str(job.log_path)
+        with pytest.raises(job_manager.JobBusy):
+            app2.job_manager.start(app2, "image-cleanup", ["true"], None)
+        assert not _main(app2)._start_job("image-cleanup", ["true"], None)
+        await pilot.pause()
+        message = str(list(app2._notifications)[-1].message)
+        assert "image-pull is running" in message and "across every lobot-tui session" in message
+        for _ in range(40):  # the job ends: the lock is free
+            if app2.job_manager.busy_elsewhere() is None:
+                break
+            await asyncio.sleep(0.1)
+        assert app2.job_manager.busy_elsewhere() is None
+        app2.job_manager.start(app2, "image-cleanup", ["true"], None)
+
+
+async def test_own_running_job_is_not_another_sessions(sandbox):
+    app = app_mod.LobotApp()
+    async with app.run_test(size=(220, 60)) as pilot:
+        await pilot.pause()
+        app.job_manager.start(app, "apply-config", ["sh", "-c", "sleep 1"], None)
+        await pilot.pause(0.3)
+        assert app.job_manager.busy_elsewhere() is None
+        assert job_manager.other_job()["title"] == "apply-config"  # but it does hold the cluster lock
+
+
+# ── the browser (web driver: no terminal) ──────────────────────────────────────
+
+
+async def test_web_mode_refuses_terminal_handoff(sandbox, monkeypatch):
+    monkeypatch.setattr(app_mod, "VIA_WEB", True)
+    app = app_mod.LobotApp()
+    monkeypatch.setattr(app, "open_url", lambda *a, **k: None)
+    async with app.run_test(size=(220, 60)) as pilot:
+        await pilot.pause(0.5)
+        ms = _main(app)
+        ms.query_one("#pod-datatable").focus()
+        await pilot.pause()
+        await pilot.press("x")  # exec into a pod would suspend Textual
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+        message = str(list(app._notifications)[-1].message)
+        assert "isn't available in the browser" in message
+
+
+def test_audit_names_the_web_user(monkeypatch):
+    monkeypatch.setattr(command_log, "WEB_USER", "jsmith")
+    assert command_log._who() == "jsmith (web)"

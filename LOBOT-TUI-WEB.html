@@ -1,0 +1,288 @@
+<p>lobot-tui, with everything it does, at <strong>https://newsocdocs.cs.queensu.ca/lobot-tui/</strong>, for the tech staff. Nothing
+is re-implemented: the same lobot-tui runs on the cluster's control plane, as croot, and its screen is drawn in the
+browser. It's built exactly like dns-tui's and kea-tui's web consoles on socdocs (qsc-dns and qsc-kea-dhcp repos),
+with its own sign-in, addresses and secrets.</p>
+<p>It is <strong>not</strong> part of the public JupyterHub site (https://lobot.cs.queensu.ca, GitHub sign-in): it's served from
+socdocs, behind socdocs' sign-in, like the other internal tools.</p>
+<table>
+<thead>
+<tr>
+<th>Address</th>
+<th>Opens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/lobot-tui/</code></td>
+<td><strong>prod</strong>, <code>lobot.cs.queensu.ca</code>. Never falls back to dev, even if prod doesn't answer: an action meant for prod mustn't land on dev.</td>
+</tr>
+<tr>
+<td><code>/lobot-tui/prod/</code></td>
+<td>prod, explicitly</td>
+</tr>
+<tr>
+<td><code>/lobot-tui/dev/</code></td>
+<td><code>lobot-dev.cs.queensu.ca</code></td>
+</tr>
+</tbody>
+</table>
+<h2>How it works</h2>
+<pre><code>browser ──https──▶ socdocs Apache: sign-in form (mod_auth_form) + allowed names
+        ──────────▶ lobot-tui-web (textual-serve, 127.0.0.1:8022)
+        ──ssh, key with a forced command──▶ lobot / lobot-dev: lobot-tui-web-shell &quot;&lt;name&gt; &lt;cols&gt; &lt;rows&gt;&quot;
+        ──sudo -u croot──▶ lobot-tui (Textual's web driver: the screen goes back over the same ssh)
+</code></pre>
+<ul>
+<li><strong>Signing in</strong> is a form on the page, checked against socdocs' own users (<code>/var/www_private/.htpasswd-soc</code>),
+  from any address, and only for the allowed names (below). A session cookie (encrypted, https only, not readable by
+  scripts) keeps you signed in; it lapses after 8 hours without use.</li>
+<li><strong>Quitting lobot-tui</strong> (<code>q q</code>) signs out and goes back to the sign-in page. So does
+  https://newsocdocs.cs.queensu.ca/lobot-tui-login/logout.</li>
+<li><strong>The name</strong> you signed in with is the lobot-tui user in the audit log (<code>/opt/Lobot/logs/lobot-tui-YYYY-MM-DD.log</code>
+  on the control plane): <code>[aaron (web)]</code>. (Over ssh as croot, it's <code>croot@&lt;your address&gt;</code>.)</li>
+<li><strong>Closing the tab</strong> ends that lobot-tui. A background job it started keeps running to the end (jobs never depend
+  on the lobot-tui that started them); its output is in its <code>lobot-tui-job-…</code> log file.</li>
+<li><strong>One background job at a time on the cluster,</strong> browser or ssh: image-pull, image-cleanup, apply-config,
+  sync-groups, hub upgrade and generate-resource are refused while another session's job runs, with who started it,
+  when, and where its output is. The dashboard's hint bar shows another session's job while it runs.</li>
+<li><strong>Not in the browser:</strong> anything that hands the terminal to another program: <code>x</code> (exec into a pod), and <code>t</code> (view
+  in the raw terminal) on the log, describe and jobs screens. They say so; use ssh for those. <code>s</code> (save) still works.</li>
+</ul>
+<h2>Who can use it</h2>
+<p>Any address, but only these socdocs sign-in names, set in one line, <code>Define LOBOT_TUI_USERS</code>, at the top of
+<code>/etc/apache2/lobot-tui-web.conf</code> on socdocs:</p>
+<pre><code>bhall doug aaron zack sjw3 sjw lkelly jmzen
+</code></pre>
+<p>The same list as dns-tui's and kea-tui's. The shared accounts in <code>.htpasswd-soc</code> (sysstaff, rootnt, rootwin) are left
+out: the audit log wouldn't say who it was. Any other name signs in, then gets "not with a name that's allowed in
+lobot-tui". Remember that lobot-tui can drain nodes, delete pods and volumes, and run helm upgrade.</p>
+<p>To change it, edit that line, then <code>apachectl configtest &amp;&amp; systemctl reload apache2</code>, and make the same change in the
+Lobot-tools repo (<code>web/apache-lobot-tui.conf</code>).</p>
+<h2>Who used it</h2>
+<p>On the control plane:</p>
+<pre><code class="language-sh">grep -h '(web)' /opt/Lobot/logs/lobot-tui-*.log | tail -20     # started, quit, every command, with the name
+sudo journalctl -t lobot-tui-web --since today                 # the wrapper: one line per session
+</code></pre>
+<p>On socdocs: <code>journalctl -u lobot-tui-web</code> (<code>lobot-tui on prod (lobot.cs.queensu.ca) for &lt;name&gt; (&lt;w&gt;x&lt;h&gt;)</code> per
+connection), and Apache's access log for <code>/lobot-tui/</code> requests.</p>
+<h2>What's where</h2>
+<p><strong>On socdocs:</strong></p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The service</td>
+<td><code>lobot-tui-web.service</code>, <code>/usr/local/lib/lobot-tui-web/lobot-tui-web</code> (+ <code>templates/app_index.html</code>: textual-serve's page, plus keyboard focus and phone handling)</td>
+</tr>
+<tr>
+<td>Its settings</td>
+<td><code>/etc/lobot-tui-web.conf</code> (the public address, port 8022)</td>
+</tr>
+<tr>
+<td>Its Python</td>
+<td><code>/opt/lobot-tui-web/.venv</code>, textual-serve <strong>1.1.3</strong> (pinned: lobot-tui-web replaces its connection handler)</td>
+</tr>
+<tr>
+<td>Its key to the control planes, their host keys, the shared secret</td>
+<td><code>/etc/lobot-tui-web/</code> (<code>id_ed25519</code> is 0600 lobottuiweb; the rest 0640 root:lobottuiweb)</td>
+</tr>
+<tr>
+<td>Apache: the sign-in, the proxy</td>
+<td><code>/etc/apache2/lobot-tui-web.conf</code>, included at the end of the HTTPS site in <code>/etc/apache2/sites-available/000-default.conf</code></td>
+</tr>
+<tr>
+<td>Apache's secrets (root-only, 0600)</td>
+<td><code>/etc/apache2/lobot-tui-web-key.conf</code> (the shared secret), <code>/etc/apache2/lobot-tui-session-key.conf</code> (encrypts the session cookie)</td>
+</tr>
+<tr>
+<td>The sign-in page</td>
+<td><code>/usr/local/share/lobot-tui-web/login/index.html</code></td>
+</tr>
+<tr>
+<td>The "not with a name that's allowed" page</td>
+<td><code>/usr/local/share/lobot-tui-web/denied/index.html</code>, served at <code>/lobot-tui-denied/</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>On each control plane (lobot, lobot-dev):</strong></p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The wrapper (forced command)</td>
+<td><code>/opt/Lobot/tools/lobot-tui-web-shell</code> (Lobot-tools repo: comes with <code>git pull</code>)</td>
+</tr>
+<tr>
+<td>The account socdocs logs in as</td>
+<td><code>lobottui-web</code>; its key in <code>/var/lib/lobottui-web/.ssh/authorized_keys</code> (<code>from="130.15.1.91",restrict,command=…</code>)</td>
+</tr>
+<tr>
+<td>What it may run</td>
+<td><code>/etc/sudoers.d/lobottui-web</code>: only <code>lobot-tui-web-shell --run *</code>, as croot</td>
+</tr>
+<tr>
+<td>The job lock</td>
+<td><code>/run/lock/lobot-tui-job.lock</code> (who started the running job, as JSON)</td>
+</tr>
+</tbody>
+</table>
+<p>The sources are in the Lobot-tools repo: <code>web/</code> (socdocs' files) and <code>lobot-tui-web-shell</code>.</p>
+<h2>Checks</h2>
+<ul>
+<li>From any machine: <code>/lobot-tui</code> (with or without the slash) shows the sign-in page; a wrong password comes back
+  with "didn't match"; the right one shows the dashboard, with the key hints, and keys work without a click.</li>
+<li>The top bar says <strong>PROD</strong> at <code>/lobot-tui/</code> and <code>/lobot-tui/prod/</code>, <strong>DEV</strong> at <code>/lobot-tui/dev/</code>.</li>
+<li>The audit log on the control plane says <code>[&lt;name&gt; (web)] lobot-tui started (web)</code>.</li>
+<li>Signed in as a socdocs name that isn't in <code>LOBOT_TUI_USERS</code>: the page "not with a name that's allowed in
+  lobot-tui" (still a 403).</li>
+<li><code>x</code> on a pod says it isn't available in the browser.</li>
+<li>With a job running in an ssh lobot-tui, pressing <code>1</code> in the browser says who is running what.</li>
+<li><code>q q</code> goes back to the sign-in page ("Signed out"), and <code>/lobot-tui/</code> asks again.</li>
+<li>Close the tab: on the control plane, <code>pgrep -fa 'lobot_tui'</code> shows that lobot-tui gone within a few seconds.</li>
+<li>On socdocs, <code>curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8022/</code> says 403 (nothing gets in without
+  Apache's secret).</li>
+</ul>
+<h2>Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Likely cause / fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>"not with a name that's allowed in lobot-tui"</td>
+<td>Your sign-in name isn't in <code>LOBOT_TUI_USERS</code> (above).</td>
+</tr>
+<tr>
+<td>"Session ended. Restart" straight after signing in</td>
+<td>lobot-tui couldn't start on the control plane. On socdocs, <code>journalctl -u lobot-tui-web -n 30</code>; then test the hop by hand (below).</td>
+</tr>
+<tr>
+<td>The hop prints <code>lobot-tui's Python environment is missing</code></td>
+<td>The control plane's venv: see lobot-tui.md, <em>Installation</em>.</td>
+</tr>
+<tr>
+<td>The hop prints <code>sudo: a password is required</code></td>
+<td><code>/etc/sudoers.d/lobottui-web</code> missing or wrong on that control plane (step 1).</td>
+</tr>
+<tr>
+<td>The hop prints <code>ModuleNotFoundError</code></td>
+<td>The venv lacks a package: <code>/opt/Lobot/tools/lobot_tui/.venv/bin/pip install -r /opt/Lobot/tools/lobot_tui/requirements-tui.txt</code></td>
+</tr>
+<tr>
+<td>No key hints, keys do nothing until a click</td>
+<td>Update lobot-tui (<code>git pull</code>) and the page template on socdocs from the repo.</td>
+</tr>
+<tr>
+<td>A tool says another session's job is running, but none is</td>
+<td>Check <code>cat /run/lock/lobot-tui-job.lock</code> (who, what, its log) and <code>pgrep -fa &lt;its command&gt;</code>. The lock is held by the job's processes themselves: it frees the moment the last one ends.</td>
+</tr>
+<tr>
+<td>Page loads, then nothing</td>
+<td>The service: <code>systemctl status lobot-tui-web</code> on socdocs.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The ssh hop by hand,</strong> as root on socdocs. It should print binary data starting <code>__GANGLION__</code> (Textual's web
+driver), with no other text before it:</p>
+<pre><code class="language-sh">timeout 8 sudo -u lobottuiweb ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile=/etc/lobot-tui-web/known_hosts -i /etc/lobot-tui-web/id_ed25519 \
+  lobottui-web@lobot-dev.cs.queensu.ca test 120 40 | head -c 120 | od -c | head -3
+</code></pre>
+<p>The same with <code>'bash -i'</code> instead of <code>test 120 40</code> must be refused: <code>lobot-tui-web-shell: expected: NAME COLUMNS ROWS</code>.</p>
+<h2>Updating</h2>
+<ul>
+<li><strong>lobot-tui and the wrapper</strong> come with every <code>cd /opt/Lobot/tools &amp;&amp; git pull</code> on the control planes. Open
+  browser sessions keep the old code until they're reopened.</li>
+<li><strong>socdocs' files</strong> aren't installed by a script: copy the changed ones from the repo's <code>web/</code> (for example with
+  <code>scp</code> to croot's home) and put them in place as in the table above. After changing <code>lobot-tui-web</code> or its
+  template, <code>systemctl restart lobot-tui-web</code> (it ends open browser sessions; their running jobs carry on). After
+  changing the Apache file, <code>apachectl configtest &amp;&amp; systemctl reload apache2</code>. The sign-in page needs neither.</li>
+<li><strong>textual-serve and Textual</strong> must stay compatible: the page's scripts come from textual-serve on socdocs, the web
+  driver from Textual in the control plane's <code>/opt/Lobot/tools/lobot_tui/.venv</code>. Tested with textual-serve 1.1.3 and
+  Textual 8.1.1: update them together, and test.</li>
+</ul>
+<h2>Setting it up from scratch</h2>
+<p>Steps 1 and 3 are on <strong>each</strong> control plane (lobot and lobot-dev); 2, 4 and 5 on socdocs, once.</p>
+<p><strong>1. On the control plane (as croot):</strong> the account socdocs logs in as, and what it may run.</p>
+<pre><code class="language-sh">sudo useradd --system --create-home --home-dir /var/lib/lobottui-web --shell /bin/sh lobottui-web
+sudo install -d -m 0700 -o lobottui-web -g lobottui-web /var/lib/lobottui-web/.ssh
+echo 'lobottui-web ALL=(croot) NOPASSWD: /opt/Lobot/tools/lobot-tui-web-shell --run *' | sudo tee /etc/sudoers.d/lobottui-web
+sudo chmod 0440 /etc/sudoers.d/lobottui-web &amp;&amp; sudo visudo -cf /etc/sudoers.d/lobottui-web
+sudo -u lobottui-web test -x /opt/Lobot/tools/lobot-tui-web-shell &amp;&amp; echo &quot;wrapper reachable&quot;
+</code></pre>
+<p>The wrapper must stay writable only by croot (it is, as part of the <code>/opt/Lobot/tools</code> clone): <code>lobottui-web</code> may run
+it as croot, so it must not be able to change it.</p>
+<p><strong>2. On socdocs (as root):</strong> the service account, its Python, its key, the control planes' host keys and the secret.</p>
+<pre><code class="language-sh">useradd --system --home-dir /var/lib/lobot-tui-web --create-home --shell /usr/sbin/nologin lobottuiweb
+python3 -m venv /opt/lobot-tui-web/.venv
+/opt/lobot-tui-web/.venv/bin/pip install 'textual-serve==1.1.3'
+install -d -m 0750 -o root -g lobottuiweb /etc/lobot-tui-web
+ssh-keygen -t ed25519 -N '' -C 'lobot-tui-web@socdocs' -f /etc/lobot-tui-web/id_ed25519
+chown lobottuiweb:lobottuiweb /etc/lobot-tui-web/id_ed25519 &amp;&amp; chmod 0600 /etc/lobot-tui-web/id_ed25519
+ssh-keyscan -t ed25519 lobot.cs.queensu.ca lobot-dev.cs.queensu.ca &gt; /etc/lobot-tui-web/known_hosts
+openssl rand -hex 32 &gt; /etc/lobot-tui-web/key
+chown root:lobottuiweb /etc/lobot-tui-web/known_hosts /etc/lobot-tui-web/key /etc/lobot-tui-web/id_ed25519.pub
+chmod 0640 /etc/lobot-tui-web/known_hosts /etc/lobot-tui-web/key /etc/lobot-tui-web/id_ed25519.pub
+ssh-keygen -lf /etc/lobot-tui-web/known_hosts     # must match, on each: sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+cat /etc/lobot-tui-web/id_ed25519.pub             # for step 3
+</code></pre>
+<p><strong>3. On the control plane:</strong> socdocs' key, and ssh letting the account in.</p>
+<pre><code class="language-sh">echo 'from=&quot;130.15.1.91&quot;,restrict,command=&quot;/opt/Lobot/tools/lobot-tui-web-shell&quot; ssh-ed25519 AAAA… lobot-tui-web@socdocs' \
+  | sudo tee /var/lib/lobottui-web/.ssh/authorized_keys
+sudo chown lobottui-web:lobottui-web /var/lib/lobottui-web/.ssh/authorized_keys
+sudo chmod 0600 /var/lib/lobottui-web/.ssh/authorized_keys
+sudo sshd -T | grep -iE '^(allowusers|allowgroups|passwordauthentication)'   # an AllowUsers line? add lobottui-web@130.15.1.91 to it
+sudo ufw status 2&gt;/dev/null | head -20                                        # a firewall? port 22 must be open to 130.15.1.91
+</code></pre>
+<p>If <code>AllowUsers</code> was changed: <code>sudo sshd -t &amp;&amp; sudo systemctl reload ssh</code>. Then test the hop from socdocs
+(Troubleshooting, above), for both control planes.</p>
+<p><strong>4. On socdocs:</strong> the service. Copy <code>web/lobot-tui-web</code>, <code>web/lobot-tui-web.service</code> and
+<code>web/templates/app_index.html</code> from the repo to croot's home first.</p>
+<pre><code class="language-sh">install -d -m 0755 /usr/local/lib/lobot-tui-web/templates
+install -m 0755 /home/croot/lobot-tui-web /usr/local/lib/lobot-tui-web/lobot-tui-web
+install -m 0644 /home/croot/app_index.html /usr/local/lib/lobot-tui-web/templates/app_index.html
+install -m 0644 /home/croot/lobot-tui-web.service /etc/systemd/system/lobot-tui-web.service
+cat &gt; /etc/lobot-tui-web.conf &lt;&lt;'EOF'
+LOBOT_TUI_WEB_URL=https://newsocdocs.cs.queensu.ca/lobot-tui
+LOBOT_TUI_WEB_PORT=8022
+LOBOT_TUI_WEB_KEY_FILE=/etc/lobot-tui-web/key
+LOBOT_TUI_WEB_CLUSTERS=&quot;prod=lobot dev=lobot-dev&quot;
+EOF
+systemctl daemon-reload &amp;&amp; systemctl enable --now lobot-tui-web
+</code></pre>
+<p><strong>5. On socdocs:</strong> Apache. Copy <code>web/apache-lobot-tui.conf</code>, and <code>web/login/index.html</code> and <code>web/denied/index.html</code>
+as <code>login.html</code> and <code>denied.html</code>, to croot's home first. (The Apache modules are already enabled for dns-tui.)</p>
+<pre><code class="language-sh">install -d -m 0755 /usr/local/share/lobot-tui-web/login /usr/local/share/lobot-tui-web/denied
+install -m 0644 /home/croot/login.html /usr/local/share/lobot-tui-web/login/index.html
+install -m 0644 /home/croot/denied.html /usr/local/share/lobot-tui-web/denied/index.html
+printf 'RequestHeader set X-Lobot-TUI-Key &quot;%s&quot;\n' &quot;$(cat /etc/lobot-tui-web/key)&quot; &gt; /etc/apache2/lobot-tui-web-key.conf
+printf 'SessionCryptoPassphrase %s\n' &quot;$(openssl rand -hex 32)&quot; &gt; /etc/apache2/lobot-tui-session-key.conf
+chmod 0600 /etc/apache2/lobot-tui-web-key.conf /etc/apache2/lobot-tui-session-key.conf
+install -m 0644 /home/croot/apache-lobot-tui.conf /etc/apache2/lobot-tui-web.conf
+# once: include it at the end of the HTTPS site, just above its &lt;/VirtualHost&gt;, next to the dns-tui and kea-tui lines
+#   Include /etc/apache2/lobot-tui-web.conf
+apachectl configtest &amp;&amp; systemctl reload apache2
+</code></pre>
+<h2>Turning it off</h2>
+<p>On socdocs, <code>systemctl disable --now lobot-tui-web</code>, and take the <code>Include /etc/apache2/lobot-tui-web.conf</code> line out of
+the HTTPS site (<code>apachectl configtest &amp;&amp; systemctl reload apache2</code>). On each control plane, delete
+<code>/var/lib/lobottui-web/.ssh/authorized_keys</code> and <code>/etc/sudoers.d/lobottui-web</code>: they're the only ways in.</p>
+<h2>Testing without the servers</h2>
+<p>The whole chain runs on one machine with demo data (no cluster, no ssh, no Apache): run <code>web/lobot-tui-web</code> with
+<code>LOBOT_TUI_WEB_KEY_FILE</code> pointing at a test secret and <code>LOBOT_TUI_WEB_COMMAND</code> set to the wrapper itself with
+<code>LOBOT_TUI_DEV=1 LOBOT_TUI_WEB_SUDO= SSH_ORIGINAL_COMMAND='{name} {width} {height}'</code>, and send requests with
+<code>X-Remote-User</code> and <code>X-Lobot-TUI-Key</code> headers. <code>tests/test_web_shell.py</code> checks the wrapper refuses everything but
+<code>NAME COLUMNS ROWS</code>; <code>tests/test_tui.py</code> covers the browser mode and the cluster-wide job lock.</p>

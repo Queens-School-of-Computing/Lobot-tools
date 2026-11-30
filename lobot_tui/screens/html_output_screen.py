@@ -41,6 +41,8 @@ class HtmlOutputScreen(Screen):
         self.query_one("#html-content", TextArea).focus()
 
     def action_terminal_view(self) -> None:
+        if self.app.needs_terminal(f"Viewing in the terminal (t) — the file is {self._path}"):
+            return
         try:
             content = Path(self._path).read_text()
         except Exception as exc:

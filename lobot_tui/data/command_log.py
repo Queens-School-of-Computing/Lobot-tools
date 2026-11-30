@@ -10,14 +10,17 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from ..config import LOG_DIR
+from ..config import LOG_DIR, WEB_USER
 
 _MAX = 300
 _log: deque = deque(maxlen=_MAX)
 
 
 def _who() -> str:
-    """The person behind this session: sudo's caller, the login name, and where the SSH came from."""
+    """The person behind this session: in the browser, the name signed in on socdocs; otherwise sudo's
+    caller or the login name, and where the SSH came from."""
+    if WEB_USER:
+        return f"{WEB_USER} (web)"
     try:
         user = os.environ.get("SUDO_USER") or getpass.getuser()
     except Exception:
@@ -42,6 +45,12 @@ def _append(text: str) -> None:
             f.write(text)
     except Exception:
         pass
+
+
+def note(message: str) -> None:
+    """A line in the audit log that isn't a command: lobot-tui started, quit, the browser went away…"""
+    ts_full = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    _append(f"[{ts_full}] [note] [{WHO}] {message}\n")
 
 
 def record_start(command: str, output_path: Path | None = None) -> None:

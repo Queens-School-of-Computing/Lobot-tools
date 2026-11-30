@@ -1,0 +1,25 @@
+[Unit]
+Description=lobot-tui in a browser (textual-serve, behind Apache at /lobot-tui/)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lobottuiweb
+Group=lobottuiweb
+ExecStart=/opt/lobot-tui-web/.venv/bin/python /usr/local/lib/lobot-tui-web/lobot-tui-web
+Restart=on-failure
+RestartSec=5
+# It only needs to listen on 127.0.0.1 and run ssh to the lobot control planes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadOnlyPaths=/etc/lobot-tui-web
+
+[Install]
+WantedBy=multi-user.target

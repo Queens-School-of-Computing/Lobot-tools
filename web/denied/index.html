@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lobot-tui: not for this name</title>
+<style>
+  :root { --bg: #08171f; --card: #0e222c; --line: #24404d; --text: #e6edf2; --muted: #8fa3ae;
+          --gold: #fabd0f; --red: #b90e31; --blue: #002452; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background-color: var(--bg);
+         background-image: radial-gradient(circle, #1f3a4a 1.2px, transparent 1.3px);
+         background-size: 44px 44px; background-position: 22px 22px;
+         color: var(--text); font: 15px/1.5 "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+         display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .card { width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--line);
+          box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+  .bar { height: 5px; background: linear-gradient(90deg, var(--gold) 0 50%, var(--red) 50% 100%); }
+  .head { background: var(--blue); padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  .head h1 { margin: 0; font-size: 18px; color: var(--gold); letter-spacing: .03em; }
+  .head p { margin: 4px 0 0; font-size: 12px; color: #b9c7d6; }
+  .body { padding: 22px 24px 20px; }
+  .msg { margin: 0; padding: 8px 11px; font-size: 13px; border-left: 3px solid var(--red);
+         background: #2a1219; color: #ff9fb1; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="bar"></div>
+  <div class="head">
+    <h1>lobot-tui</h1>
+    <p>Lobot GPU cluster console · School of Computing</p>
+  </div>
+  <div class="body">
+    <div class="msg">You're signed in, but not with a name that's allowed in lobot-tui. <a href="/lobot-tui-login/logout">Sign out</a> to use another name, or ask to be added (LOBOT_TUI_USERS in /etc/apache2/lobot-tui-web.conf on socdocs).</div>
+  </div>
+</main>
+</body>
+</html>

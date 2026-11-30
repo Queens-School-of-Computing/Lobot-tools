@@ -1,7 +1,9 @@
 """Constants for lobot-tui."""
 
 import os
+import re
 import socket
+import tempfile
 from pathlib import Path
 
 # ── Environment detection (matches apply-config.sh logic) ─────────────────────
@@ -71,3 +73,18 @@ TOOLS_LOCKED = False
 # Falls back to direct kubectl polling if the service is not available.
 SERVICE_HOST = "127.0.0.1"
 SERVICE_PORT = 9095
+
+# ── Web console (lobot-tui in a browser, served by socdocs: LOBOT-TUI-WEB.md) ──
+# lobot-tui-web-shell sets LOBOT_TUI_WEB_USER to the name socdocs' sign-in checked; it goes in the audit log
+# instead of croot. Set (and a valid name) = running in the browser, over Textual's web driver: no terminal.
+_WEB_NAME_RE = re.compile(r"[a-z][a-z0-9._-]{0,31}")
+_web_user = os.environ.get("LOBOT_TUI_WEB_USER", "")
+WEB_USER = _web_user if _WEB_NAME_RE.fullmatch(_web_user) else ""
+VIA_WEB = bool(WEB_USER)
+WEB_SIGNOUT = os.environ.get("LOBOT_TUI_WEB_SIGNOUT", "/lobot-tui-login/logout")
+
+# ── One background job at a time on this cluster, across every lobot-tui (ssh and web) ──
+# The running job itself holds an flock on this file (it inherits the descriptor), so the lock lasts exactly as
+# long as the job, even after the lobot-tui that started it has quit. The file says who started what.
+_LOCK_DIR = Path("/run/lock") if Path("/run/lock").is_dir() else Path(tempfile.gettempdir())
+JOB_LOCK = Path(os.environ.get("LOBOT_TUI_JOB_LOCK", str(_LOCK_DIR / "lobot-tui-job.lock")))

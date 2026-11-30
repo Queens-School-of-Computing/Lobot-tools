@@ -208,6 +208,8 @@ class JobsScreen(Screen):
         job = self.app.job_manager.current_job
         if not self._output_path or job is None or job.status != "done":
             return
+        if self.app.needs_terminal(f"Viewing the HTML in the terminal (t) — it's in {self._output_path}"):
+            return
         from pathlib import Path
         try:
             content = Path(self._output_path).read_text()

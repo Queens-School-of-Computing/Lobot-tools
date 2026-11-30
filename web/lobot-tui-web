@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""lobot-tui-web: lobot-tui in a browser, served on socdocs behind Apache (textual-serve).
+
+Built like kea-tui's and dns-tui's web consoles (qsc-kea-dhcp / qsc-dns, web/). Apache does HTTPS, the sign-in
+(always a password, and only for the allowed names) and passes the name in X-Remote-User, with a shared secret in
+X-Lobot-TUI-Key so nothing else on the machine can pretend to be Apache. For each browser connection this starts
+COMMAND with the cluster's control plane, the name and the window size, normally
+    ssh … lobottui-web@<host>.cs.queensu.ca "<name> <columns> <rows>"
+whose forced command (lobot-tui-web-shell, in Lobot-tools) starts lobot-tui as croot, for <name>.
+
+Addresses (under Apache's /lobot-tui/):
+    /        the first cluster (prod). Never falls back to another: an action meant for prod mustn't land on dev.
+    /prod/   lobot.cs.queensu.ca
+    /dev/    lobot-dev.cs.queensu.ca
+
+Settings: /etc/lobot-tui-web.conf (KEY=value lines) or the environment:
+    LOBOT_TUI_WEB_COMMAND   the command; {host} {name} {width} {height} are filled in (already checked)
+    LOBOT_TUI_WEB_CLUSTERS  label=host pairs, first = the default (default "prod=lobot dev=lobot-dev")
+    LOBOT_TUI_WEB_DOMAIN    appended to a host (default cs.queensu.ca)
+    LOBOT_TUI_WEB_KEY_FILE  file holding the shared secret (Apache sends the same); empty: no check (testing only)
+    LOBOT_TUI_WEB_URL       the public address, e.g. https://newsocdocs.cs.queensu.ca/lobot-tui
+    LOBOT_TUI_WEB_PORT      listens on 127.0.0.1 only (default 8022; dns-tui-web is 8020, kea-tui-web 8021)
+"""
+import asyncio
+import hmac
+import logging
+import os
+import re
+import shlex
+from pathlib import Path
+from typing import Any
+
+import aiohttp_jinja2
+from aiohttp import web
+from textual_serve.app_service import AppService
+from textual_serve.server import Server, to_int
+
+log = logging.getLogger("lobot-tui-web")
+NAME_RE = re.compile(r"[a-z][a-z0-9._-]{0,31}")
+HOST_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
+KEYS = ("LOBOT_TUI_WEB_COMMAND", "LOBOT_TUI_WEB_CLUSTERS", "LOBOT_TUI_WEB_DOMAIN", "LOBOT_TUI_WEB_KEY_FILE",
+        "LOBOT_TUI_WEB_URL", "LOBOT_TUI_WEB_PORT")
+
+
+def settings() -> dict:
+    conf = {}
+    path = Path(os.environ.get("LOBOT_TUI_WEB_CONF", "/etc/lobot-tui-web.conf"))
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                conf[k.strip()] = " ".join(shlex.split(v)) if v.strip() else ""
+    for k in KEYS:
+        if k in os.environ:
+            conf[k] = os.environ[k]
+    return conf
+
+
+def parse_clusters(text: str) -> dict[str, str]:
+    """'prod=lobot dev=lobot-dev' -> {'prod': 'lobot', 'dev': 'lobot-dev'} (order kept: first = the default)."""
+    clusters = {}
+    for item in text.split():
+        label, _, host = item.partition("=")
+        if NAME_RE.fullmatch(label) and HOST_RE.fullmatch(host):
+            clusters[label] = host
+    return clusters
+
+
+class LobotTuiServer(Server):
+    def __init__(self, command: str, key: str, clusters: dict[str, str], domain: str, **kwargs):
+        super().__init__(command, **kwargs)
+        self.key = key
+        self.clusters = clusters
+        self.domain = domain
+
+    async def _make_app(self) -> web.Application:
+        app = await super()._make_app()
+        # one page and one websocket per cluster, beside textual-serve's own / and /ws (the default cluster)
+        for label in self.clusters:
+            app.router.add_get(f"/{label}/", self.handle_index, name=f"index-{label}")
+            app.router.add_get(f"/{label}/ws", self.handle_websocket, name=f"websocket-{label}")
+            app.router.add_get(f"/{label}", self.redirect_slash)
+        return app
+
+    async def redirect_slash(self, request: web.Request):
+        raise web.HTTPMovedPermanently(f"{self.public_url}{request.path}/")
+
+    def who(self, request: web.Request) -> str | None:
+        """The name Apache checked, or None if this request didn't come through Apache."""
+        if self.key and not hmac.compare_digest(request.headers.get("X-Lobot-TUI-Key", ""), self.key):
+            return None
+        name = request.headers.get("X-Remote-User", "").strip().lower()
+        return name if NAME_RE.fullmatch(name) else None
+
+    def chosen(self, request: web.Request) -> str:
+        """The cluster named in the address (/dev/…), or the default (the first)."""
+        route = request.match_info.route.name or ""
+        label = route.split("-", 1)[1] if "-" in route else ""
+        return label if label in self.clusters else next(iter(self.clusters))
+
+    def cluster_host(self, label: str) -> str:
+        # (not "host": textual-serve's Server keeps its own listen address in self.host)
+        host = self.clusters[label]
+        return f"{host}.{self.domain}" if self.domain and "." not in host else host
+
+    @aiohttp_jinja2.template("app_index.html")
+    async def handle_index(self, request: web.Request) -> dict[str, Any]:
+        # As textual-serve's own, but only through Apache, and the websocket is the one for this page's cluster
+        if self.who(request) is None:
+            raise web.HTTPForbidden(text="lobot-tui-web: no valid login")
+        route = request.match_info.route.name or ""
+        label = route.split("-", 1)[1] if route.startswith("index-") else None
+        ws = request.app.router[f"websocket-{label}" if label else "websocket"].url_for()
+        static = request.app.router["static"].url_for(filename="/")
+        base = self.public_url
+        scheme = "wss:" if base.startswith("https") else "ws:"
+        return {
+            "font_size": to_int(request.query.get("fontsize", "16"), 16),
+            "app_websocket_url": scheme + f"{base}{ws}".split(":", 1)[1],
+            "config": {"static": {"url": f"{base}{static}".rstrip("/") + "/"}},
+            "application": {"name": f"lobot-tui · {self.chosen(request)}"},
+        }
+
+    async def handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
+        # As textual-serve's own handler, except that each connection gets its own command: which cluster, who,
+        # and the window size
+        name = self.who(request)
+        if name is None:
+            log.warning("refused a connection without a valid login from %s", request.remote)
+            raise web.HTTPForbidden(text="lobot-tui-web: no valid login")
+        width = max(20, min(999, to_int(request.query.get("width", "80"), 80)))
+        height = max(10, min(999, to_int(request.query.get("height", "24"), 24)))
+        label = self.chosen(request)
+        command = self.command.format(host=self.cluster_host(label), name=name, width=width, height=height)
+        log.info("lobot-tui on %s (%s) for %s (%sx%s)", label, self.cluster_host(label), name, width, height)
+
+        websocket = web.WebSocketResponse(heartbeat=15)
+        app_service: AppService | None = None
+        try:
+            await websocket.prepare(request)
+            app_service = AppService(command, write_bytes=websocket.send_bytes, write_str=websocket.send_str,
+                                     close=websocket.close, download_manager=self.download_manager,
+                                     debug=self.debug)
+            await app_service.start(width, height)
+            try:
+                await self._process_messages(websocket, app_service)
+            finally:
+                await app_service.stop()
+        except asyncio.CancelledError:
+            await websocket.close()
+        except Exception as error:                     # noqa: BLE001 (logged, the connection just ends)
+            log.exception(error)
+        finally:
+            if app_service is not None:
+                await app_service.stop()
+        return websocket
+
+
+def main() -> None:
+    conf = settings()
+    clusters = parse_clusters(conf.get("LOBOT_TUI_WEB_CLUSTERS") or "prod=lobot dev=lobot-dev")
+    if not clusters:
+        raise SystemExit("lobot-tui-web: LOBOT_TUI_WEB_CLUSTERS names no clusters (label=host …)")
+    domain = conf.get("LOBOT_TUI_WEB_DOMAIN", "cs.queensu.ca")
+    command = conf.get("LOBOT_TUI_WEB_COMMAND") or (
+        "ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/lobot-tui-web/known_hosts "
+        "-o ConnectTimeout=10 -i /etc/lobot-tui-web/id_ed25519 lobottui-web@{host} {name} {width} {height}")
+    key_file = conf.get("LOBOT_TUI_WEB_KEY_FILE", "/etc/lobot-tui-web/key")
+    key = Path(key_file).read_text().strip() if key_file else ""
+    port = int(conf.get("LOBOT_TUI_WEB_PORT") or 8022)
+    url = (conf.get("LOBOT_TUI_WEB_URL") or f"http://127.0.0.1:{port}").rstrip("/")
+    here = Path(__file__).resolve().parent
+    extra = {"templates_path": here / "templates"} if (here / "templates" / "app_index.html").is_file() else {}
+    server = LobotTuiServer(command, key, clusters, domain, host="127.0.0.1", port=port, title="lobot-tui",
+                            public_url=url, **extra)
+    server.serve()
+
+
+if __name__ == "__main__":
+    main()
