@@ -118,6 +118,7 @@ class StorageStewardshipScreen(Screen):
     async def _kubectl_json(self, *args: str) -> dict:
         proc = await asyncio.create_subprocess_exec(
             "kubectl", *args,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -266,6 +267,16 @@ class StorageStewardshipScreen(Screen):
     def action_delete_pvc(self) -> None:
         row = self._selected()
         if not row:
+            return
+        if row["state"] in ("attached", "attaching"):
+            # In use by a running server: kubectl would hang on the PVC's protection
+            # finalizer until the pod stops, and the user would lose their home volume.
+            self.notify(
+                f"{row['pvc']} is {row['state']}: {row['username']}'s server is using it. "
+                "Stop their server first (delete the pod), then delete the volume.",
+                severity="error",
+                timeout=6,
+            )
             return
         key = f"delete:{row['pvc']}"
         if self._pending_key == key:

@@ -1,5 +1,11 @@
-"""Global in-process command log — captures all commands run in this session."""
+"""Global in-process command log — captures all commands run in this session.
 
+Every entry in the daily audit file names who ran it (lobot-tui usually runs as
+the shared croot account, so the login name alone doesn't say who).
+"""
+
+import getpass
+import os
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -10,10 +16,39 @@ _MAX = 300
 _log: deque = deque(maxlen=_MAX)
 
 
+def _who() -> str:
+    """The person behind this session: sudo's caller, the login name, and where the SSH came from."""
+    try:
+        user = os.environ.get("SUDO_USER") or getpass.getuser()
+    except Exception:
+        user = "?"
+    ssh = os.environ.get("SSH_CLIENT", "").split()
+    return f"{user}@{ssh[0]}" if ssh else user
+
+
+WHO = _who()
+
+
 def _log_file() -> Path:
     """Return today's log file path, creating the directory if needed."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     return LOG_DIR / f"lobot-tui-{datetime.now().strftime('%Y-%m-%d')}.log"
+
+
+def _append(text: str) -> None:
+    """Append to the persistent daily log file (never raises — can't break the TUI)."""
+    try:
+        with _log_file().open("a") as f:
+            f.write(text)
+    except Exception:
+        pass
+
+
+def record_start(command: str, output_path: Path | None = None) -> None:
+    """Log a long-running command when it starts, so it's on record even if lobot-tui exits before it ends."""
+    ts_full = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    where = f"  (output: {output_path})" if output_path else ""
+    _append(f"[{ts_full}] [started] [{WHO}] $ {command}{where}\n")
 
 
 def record(command: str, lines: list, exit_code: int | None) -> None:
@@ -26,18 +61,13 @@ def record(command: str, lines: list, exit_code: int | None) -> None:
         "lines": lines,
         "exit_code": exit_code,
     })
-
-    # Append to the persistent daily log file (never raises — can't break the TUI)
-    try:
-        code_str = f"exit {exit_code}" if exit_code is not None else "failed to launch"
-        with _log_file().open("a") as f:
-            f.write(f"[{ts_full}] [{code_str}] $ {command}\n")
-            for line in lines:
-                f.write(f"  {line}\n")
-            if lines:
-                f.write("\n")
-    except Exception:
-        pass
+    code_str = f"exit {exit_code}" if exit_code is not None else "failed to launch"
+    text = f"[{ts_full}] [{code_str}] [{WHO}] $ {command}\n"
+    for line in lines:
+        text += f"  {line}\n"
+    if lines:
+        text += "\n"
+    _append(text)
 
 
 def entries() -> list:

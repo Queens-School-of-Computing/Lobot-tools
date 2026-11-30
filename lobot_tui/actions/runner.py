@@ -12,6 +12,7 @@ async def run_command(argv: list, cwd: str = None) -> AsyncIterator[str]:
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )

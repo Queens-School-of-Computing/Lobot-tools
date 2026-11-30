@@ -88,6 +88,7 @@ class PodTableWidget(Widget):
     resource_filter: reactive[str] = reactive("")  # resource name to filter by, "" = all
     _all_pods: list = []
     _current_pods: list = []
+    _shown_pods: list = []  # the pods as last drawn, row for row (to find the highlighted one)
     _sort_col: int = -1  # -1 = no sort
     _sort_rev: bool = False
 
@@ -194,6 +195,10 @@ class PodTableWidget(Widget):
             cursor_row = table.cursor_row
         except Exception:
             cursor_row = 0
+        # Follow the highlighted pod by name, not by row number: pods starting or
+        # stopping above it would otherwise move the highlight onto a different pod.
+        selected = self._shown_pods[cursor_row] if 0 <= cursor_row < len(self._shown_pods) else None
+        self._shown_pods = list(self._current_pods)
 
         table.clear()
         for pod in self._current_pods:
@@ -213,6 +218,11 @@ class PodTableWidget(Widget):
 
         if self._current_pods:
             row = min(cursor_row, len(self._current_pods) - 1)
+            if selected is not None:
+                for i, p in enumerate(self._current_pods):
+                    if p.name == selected.name and p.namespace == selected.namespace:
+                        row = i
+                        break
             try:
                 table.move_cursor(row=row)
             except Exception:
@@ -232,12 +242,12 @@ class PodTableWidget(Widget):
     def selected_pod(self) -> "PodInfo | None":
         """Return the currently highlighted PodInfo, or None if table is empty."""
         table = self.query_one(DataTable)
-        if not self._current_pods:
+        if not self._shown_pods:
             return None
         try:
             row = table.cursor_row
-            if 0 <= row < len(self._current_pods):
-                return self._current_pods[row]
+            if 0 <= row < len(self._shown_pods):
+                return self._shown_pods[row]
         except Exception:
             pass
         return None

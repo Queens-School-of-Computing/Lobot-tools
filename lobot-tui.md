@@ -338,11 +338,11 @@ A 3-row Sparkline widget at the bottom of the resource panel charts the total po
 
 | Key | Action |
 |-----|--------|
-| `q` | Quit (press twice within 2 seconds to confirm) |
+| `q` | Quit (press twice within 2 seconds to confirm). If a background job is running, the toast says so: the job keeps running after you quit (see [Background Job System](#background-job-system)) |
 | `?` | Help screen (full key binding reference) |
 | `G` | Full guide — opens `lobot-tui.md` in a scrollable viewer with table of contents |
 | `C` | Config viewer — opens `/opt/Lobot/config.yaml` and `config-env.yaml` for review; press `1`/`2` to switch files |
-| `T` | Cycle theme (`lobot` → `tricolour` → …) — choice persisted to `~/.config/lobot-tui/theme.txt` |
+| `T` | Cycle theme — choice persisted to `~/.config/lobot-tui/theme.txt`. Only `lobot` is enabled at present (`tricolour` is defined but disabled), so `T` has nothing to switch to |
 | `` ` `` | Command console (recent command history and errors) |
 | `b` | Background jobs panel (live output of running tool) |
 | `Tab` | Cycle focus between panels: Resources → Nodes → Pods |
@@ -359,6 +359,7 @@ A 3-row Sparkline widget at the bottom of the resource panel charts the total po
 | `l` | Stream pod logs (`kubectl logs -f --tail=500`) |
 | `x` | Exec bash into pod (`kubectl exec -it … -- /bin/bash`) |
 | `d` or `Enter` | Full describe (`kubectl describe pod`) |
+| `D` | Diagnose — runs `jhub-pod-diag.sh <pod>` and streams its report |
 | `X` | Delete pod — press twice within 2 seconds to confirm |
 | `N` | Cycle namespace — per-namespace filters are remembered |
 | `i` | Longhorn volume info — runs `lv-manage.sh <pod-name> <namespace>` and displays the output in a scrollable viewer |
@@ -369,7 +370,7 @@ A 3-row Sparkline widget at the bottom of the resource panel charts the total po
 
 > **Exec (`x`)**: the TUI suspends, hands the terminal fully to bash, and resumes automatically when you exit the shell (`Ctrl-D` or `exit`). Works the same as `kubectl exec -it` in a plain terminal.
 
-> **Delete (`X`)**: press `X` once to see a toast notification confirming what will be deleted. Press `X` again within 2 seconds to execute. The command output streams briefly then the screen closes automatically.
+> **Delete (`X`)**: press `X` once to see a toast notification confirming what will be deleted. Press `X` again within 2 seconds to execute. The command output streams briefly then the screen closes automatically. The second press only counts if the same pod is still highlighted (see the note on double-keypress confirmation below).
 
 ### Node Table
 
@@ -394,6 +395,10 @@ Focus the node table with `Tab`. The control plane (`lobot-dev.cs.queensu.ca`) i
 > **Node filter**: when active, the filtered node name is highlighted in bold cyan in the node table and the pod panel header shows `node:<name> (n)`. Switching namespace does **not** clear the node filter.
 
 > **Double-keypress confirmation**: for destructive node and pod operations, the first keypress shows a toast notification ("Press [key] again to confirm: …"). The second keypress within 2 seconds executes the command. The output screen closes automatically when the command completes.
+>
+> The second press must be for the **same pod or node** as the first. The tables refresh every few seconds and keep the cursor on the same pod or node by name (not by row number), so new pods appearing above it don't move the highlight; if the highlighted item did change between the two presses, the first press is cancelled and the toast asks again for the new one.
+>
+> The control plane is protected: `c`, `u`, `w`, `P` and `R` on it show a warning and do nothing.
 
 > **Drain** runs `kubectl drain --ignore-daemonsets --delete-emptydir-data`.
 
@@ -420,8 +425,8 @@ The available keys depend on whether the job is still running:
 | Key | Action |
 |-----|--------|
 | `b` | Background the panel — return to dashboard, job keeps running |
-| `k` | Kill job — press twice within 3 seconds to confirm |
-| `s` | Save output so far to `/opt/Lobot/logs/lobot-tui-<name>-<timestamp>.log` |
+| `k` | Kill job — press twice within 3 seconds to confirm. Stops the job's whole process group (the script and everything it started) |
+| `s` | Save output so far to `/opt/Lobot/logs/lobot-tui-<name>-<timestamp>.log` (the full output is also always in the job's own log file, shown in the footer) |
 
 > `Escape` and `q` have **no effect** while a job is running. `b` is the only navigation key, making it impossible to accidentally close the panel in a way that could be mistaken for cancellation.
 
@@ -453,12 +458,14 @@ These are used for short-lived kubectl commands (pod logs, describe, cordon, dra
 
 | Key | Action |
 |-----|--------|
-| `Escape` / `q` | Return to main dashboard |
+| `Escape` / `q` | Return to main dashboard. If a command is still running (a drain, say), the first press only warns: press again within 3 seconds to stop it and go back (stopping can leave it half-done) |
 | `s` | Save output to `/opt/Lobot/logs/lobot-tui-<name>-<timestamp>.log` |
 | Scroll up | **(Log viewer only)** Pause the live stream |
 | `l` | **(Log viewer only)** Resume stream — flushes buffered lines and scrolls to bottom |
 
 > **Known quirk — Escape requires two presses**: Due to how Textual's `RichLog` widget handles keyboard focus internally, pressing `Escape` in log/describe screens requires **two presses** to return to the dashboard. `q` works with a single press. This is a known limitation with no clean fix in the current Textual version.
+
+> **Log text is shown as-is**: pod log lines are plain text, so bracketed text such as `[notice]` or `[/opt/conda]` displays exactly as written.
 
 > **Log scroll/pause**: When you scroll up in the log viewer the live stream is paused — new lines are buffered but not displayed, so your scroll position is stable. The footer changes to **⏸ Paused** and shows the `[l]` key to resume. Resuming flushes all buffered lines and jumps to the bottom. All lines (including buffered ones) are always included when you save with `s`.
 
@@ -513,7 +520,7 @@ When the env var is set, `T` cycles themes for that session only and does not ov
 
 ---
 
-## Tool Actions (Keys `1` – `7`)
+## Tool Actions (Keys `1` – `8`)
 
 Tool actions (1–5) run as **background jobs** — the job starts and the output panel opens automatically. Press `b` to return to the dashboard; the job continues in the background. The tool hint bar is replaced by a live status indicator while any job is running, and pressing `1`–`5` is blocked until the job completes.
 
@@ -683,6 +690,20 @@ The screen lists all PVCs across all namespaces in a sortable table showing PVC 
 
 > This screen is for **offline volumes** (pod stopped or no pod attached). For a running pod, use `i` / `E` directly from the pod table.
 
+### `[8]` Storage Stewardship
+
+Opens the **Storage Stewardship** screen: every user home volume (`claim-<username>` PVCs) with its Longhorn size and usage, state, robustness, when a pod last used it, and how long it has been idle. The lab comes from `runtime_setting.yaml`'s `nodeaccess` map. By default the stalest volumes are listed first; click a header (USER, LAB, SIZE, USED, IDLE) to sort, click again to reverse.
+
+| Key | Action |
+|-----|--------|
+| `f` | Filter by username |
+| `x` / `Delete` | Delete the volume — press twice within 2 seconds to confirm. Runs `kubectl delete pvc`, then `kubectl delete pv`, then deletes the Longhorn volume, stopping at the first step that fails |
+| `Escape` / `q` | Return to main dashboard |
+
+> **Attached volumes can't be deleted.** A volume whose state is `attached` (the user's server is running) is refused with a message: stop the user's server first (delete the pod with `X` on the dashboard), then delete the volume. Deleting it while attached would hang on Kubernetes' PVC protection until the pod stopped.
+
+The list reloads after a delete.
+
 ---
 
 ### `[R]` Generate Resource HTML
@@ -757,10 +778,12 @@ Tool actions 1–5 run as background jobs so the main dashboard remains usable d
 5. Press `b` again at any time to return to the live output.
 6. When the job finishes, a toast notification appears on the main dashboard showing success or failure, and the normal tool hint bar is restored.
 
+**Jobs run on their own.** Each job runs in its own session (process group) and writes its output to a log file, `/opt/Lobot/logs/lobot-tui-job-<name>-<timestamp>.log`, which the panel follows. So a job is not tied to lobot-tui: if you quit, or the SSH connection drops, the job carries on to the end and its full output is in that file. (Before 2026-11, quitting mid-job killed the job at its next line of output.) The jobs panel footer shows the file's path, and quitting with a job running tells you where it is. A job still running when lobot-tui exits is not followed by the next lobot-tui session; check its log file, e.g. `tail -f /opt/Lobot/logs/lobot-tui-job-image-pull-*.log`.
+
 **Safety rules:**
 - **Only one tool job runs at a time.** Pressing `1`–`5` while a job is active shows a warning naming the running job. The wizard does not open.
 - **`Escape` and `q` do nothing while a job is running** — they cannot accidentally dismiss the panel mid-run. Once the job finishes they work normally to close the panel.
-- **Killing a job requires double confirmation.** Press `k` once to arm (footer turns red with a 3-second countdown), then `k` again to confirm SIGTERM. Waiting lets the countdown expire with no effect.
+- **Killing a job requires double confirmation.** Press `k` once to arm (footer turns red with a 3-second countdown), then `k` again to confirm: SIGTERM goes to the job's whole process group, so the script and the commands it started all stop. Waiting lets the countdown expire with no effect.
 - **The indicator clears automatically** when a job completes, even if a different screen (pod logs, describe) is in the foreground — the main screen always receives the completion event.
 
 **Jobs panel keys** — see the [Background Jobs Panel](#background-jobs-panel-b) key binding section above.
@@ -769,13 +792,13 @@ Tool actions 1–5 run as background jobs so the main dashboard remains usable d
 
 ## Dev / Demo Mode
 
-Run with `--dev` or `LOBOT_TUI_DEV=1` to launch with static mock data. No `kubectl` or cluster access required. Useful for testing on a development workstation before deploying.
+Run with `--dev` or `LOBOT_TUI_DEV=1` to launch with made-up data instead of lobot-collector's: a control plane, three worker nodes (one cordoned, one NotReady, two with Longhorn disks), resource groups, and a handful of `jupyter-*` pods in various phases. No cluster or lobot-collector needed, so you can develop and try the UI on a workstation. The top bar shows a gold **DEMO DATA** badge instead of PROD/DEV.
 
 ```bash
 bash /opt/Lobot/tools/lobot-tui.sh --dev
 ```
 
-All UI panels render with representative data. Pod actions (logs, exec, delete) are wired up but will fail gracefully since there is no real cluster.
+Only the data is fake. Actions still run their real commands: on a workstation without `kubectl` they fail harmlessly, and on a cluster machine they find nothing to act on for the made-up pod and node names. Even so, use demo mode away from the cluster.
 
 ---
 
@@ -795,7 +818,7 @@ The lobot-collector service handles all kubectl polling and also writes `current
 
 Resource utilisation is computed by aggregating pod resource requests against node allocatable values — no third-party tools required. The resource table aggregates **jupyter-\* pod requests only** (user workloads); the node table aggregates all pods. Both use only data already present in the pod and node JSON — no additional kubectl calls.
 
-All subprocess and network calls are async — the UI never blocks.
+All subprocess and network calls are async — the UI never blocks. (The node list for the wizards is fetched in a background thread before the wizard opens.)
 
 ---
 
@@ -807,14 +830,14 @@ Every command executed by the TUI is automatically recorded to a daily log file 
 
 The directory is created on first use. The file rotates at midnight (a new file is started each calendar day).
 
-Each entry records the timestamp, exit code, and full command:
+Each entry records the timestamp, exit code, who ran it, and the full command. lobot-tui usually runs as the shared `croot` account, so "who" is `$SUDO_USER` if set, otherwise the login name, plus the address the SSH session came from. Background jobs (tool actions 1–5) get a `[started]` line when they start, with the path of their output file, so a job is on record even if lobot-tui exits before it finishes:
 
 ```
-[2026-03-15 14:22:05] [exit 0] $ kubectl describe pod jupyter-alice -n jhub
-[2026-03-15 14:22:10] [exit 0] $ kubectl cordon newcluster-gpu1
-[2026-03-15 14:22:15] [exit 0] $ kubectl logs -f jupyter-alice -n jhub --tail 500
-[2026-03-15 14:22:30] [exit 0] $ bash image-pull.sh -i queensschoolofcomputingdocker/gpu-jupyter-latest -b 3 -t 1200 --latest --yes
-[2026-03-15 14:22:35] [exit 0] $ git push origin main
+[2026-11-30 14:22:05] [exit 0] [croot@130.15.6.138] $ kubectl describe pod jupyter-alice -n jhub
+[2026-11-30 14:22:10] [exit 0] [croot@130.15.6.138] $ kubectl cordon newcluster-gpu1
+[2026-11-30 14:22:15] [exit 0] [croot@130.15.6.138] $ kubectl logs -f jupyter-alice -n jhub --tail 500
+[2026-11-30 14:22:30] [started] [croot@130.15.6.138] $ bash image-pull.sh -i queensschoolofcomputingdocker/gpu-jupyter-latest -b 3 -t 1200 --latest --yes  (output: /opt/Lobot/logs/lobot-tui-job-image-pull-20261130-142230.log)
+[2026-11-30 14:41:02] [exit 0] [croot@130.15.6.138] $ bash image-pull.sh -i queensschoolofcomputingdocker/gpu-jupyter-latest -b 3 -t 1200 --latest --yes
 ```
 
 **Commands logged:**
@@ -840,7 +863,11 @@ Action and log screens can also save their full streaming output to `/tmp/` by p
 | Screen | Filename pattern |
 |--------|-----------------|
 | Pod logs | `/opt/Lobot/logs/lobot-tui-logs-<username>-<timestamp>.log` |
-| Tool output (background jobs) | `/opt/Lobot/logs/lobot-tui-<action-name>-<timestamp>.log` |
+| Tool output (background jobs) | `/opt/Lobot/logs/lobot-tui-<action-name>-<timestamp>.log` (the job's own `lobot-tui-job-…` file already has everything) |
+
+### Crash log
+
+If lobot-tui hits an unexpected error, it writes the traceback to `/opt/Lobot/logs/lobot-tui-crash-<timestamp>.log` (or `/tmp/lobot-tui/` if the logs directory isn't writable). An error inside one screen's background work is shown as a red toast naming the file, and lobot-tui carries on. Anything else stops lobot-tui: the traceback stays on the terminal and the last line says where the crash log is. Please pass the file on.
 
 ---
 
@@ -857,8 +884,9 @@ tools/lobot_tui/
     models.py               Dataclasses: PodInfo, NodeInfo, DiskInfo, ResourceSummary, ClusterState (with to_dict/from_dict)
     parsers.py              Pure kubectl parsing functions (shared with lobot_collector); includes _parse_longhorn_nodes
     collector.py            ServiceCollector (HTTP polling of /api/state), ClusterStateUpdated
-    command_log.py          In-session command history (also written to audit log)
-    job_manager.py          BackgroundJobManager — runs tool commands as background tasks
+    command_log.py          In-session command history (also written to audit log, with who ran it)
+    job_manager.py          BackgroundJobManager — runs tool commands in their own session, output to a log file it follows
+    demo.py                 DemoCollector — made-up cluster data for --dev
   screens/
     main_screen.py          Primary dashboard layout and all key bindings
     logs_screen.py          Pod log viewer
@@ -870,7 +898,6 @@ tools/lobot_tui/
     config_viewer_screen.py Live config file viewer (config.yaml / config-env.yaml, toggle with 1/2)
     command_preview_screen.py  Pre-run command preview for destructive actions; supports View Docs link
     confirm_screen.py       Generic boolean confirmation modal
-    node_picker_screen.py   Multi/single node selector modal used by wizard
     pod_context_menu_screen.py  Right-click / Enter context menu for pod actions
     announcement_screen.py  YAML editor + git push (save/push currently disabled)
     help_screen.py          Key binding reference
@@ -879,6 +906,7 @@ tools/lobot_tui/
     lv_manage_screen.py     Longhorn volume info viewer — runs lv-manage.sh and renders ANSI output
     lv_expand_screen.py     Interactive volume expansion (info → size entry → confirm → expand)
     lv_tool_screen.py       PVC picker for offline volume management (Tool [7])
+    storage_stewardship_screen.py  PVC / Longhorn usage report with delete (Tool [8])
   widgets/
     render_utils.py         Shared rendering helpers: colored block bars (with optional color_ratio override), GPU segment bars, status badges, row tinting
     cluster_summary.py      ResourceTableWidget — per-resource-group DataTable with filter toggle and column sort

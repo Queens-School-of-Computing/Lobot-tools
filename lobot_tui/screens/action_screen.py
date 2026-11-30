@@ -1,6 +1,8 @@
 """ActionScreen: full-screen streaming output for running tools."""
 
 import asyncio
+import os
+import signal
 from datetime import datetime
 
 from textual.app import ComposeResult
@@ -31,6 +33,8 @@ class ActionScreen(Screen):
         self._auto_close = auto_close
         self._output_lines: list[str] = []
         self._proc = None
+        self._stop_armed = False
+        self._stop_timer = None
 
     def compose(self) -> ComposeResult:
         cmd_display = " ".join(self._argv[:6])
@@ -61,8 +65,11 @@ class ActionScreen(Screen):
             self._proc = await asyncio.create_subprocess_exec(
                 *self._argv,
                 cwd=self._cwd,
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,  # own process group, so stopping it stops what it started
+                limit=1024 * 1024,  # allow long output lines (default 64 KiB raises)
             )
             async for raw_line in self._proc.stdout:
                 line = raw_line.decode(errors="replace").rstrip()
@@ -91,8 +98,38 @@ class ActionScreen(Screen):
 
     def action_go_back(self) -> None:
         if self._proc and self._proc.returncode is None:
-            self._proc.terminate()
+            # Still running (a drain, say): leaving stops it, which can leave things
+            # half-done, so ask for a second press first.
+            if not self._stop_armed:
+                self._stop_armed = True
+                if self._stop_timer is not None:
+                    self._stop_timer.stop()
+                self._stop_timer = self.set_timer(3.0, self._disarm_stop)
+                self.query_one("#screen-footer", Label).update(
+                    rf"[bold red]{self._title} is still running. Press Esc/q again within 3 s to stop it "
+                    r"and go back (it may be left half-done).[/]"
+                )
+                return
+            self._stop_process()
         self.app.pop_screen()
+
+    def _disarm_stop(self) -> None:
+        self._stop_armed = False
+        self._stop_timer = None
+        if self._proc and self._proc.returncode is None:
+            self.query_one("#screen-footer", Label).update("[dim]Running…[/]")
+
+    def _stop_process(self) -> None:
+        """Stop the command and everything it started (its process group)."""
+        try:
+            os.killpg(self._proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            try:
+                self._proc.terminate()
+            except Exception:
+                pass
 
     def action_save_output(self) -> None:
         if not self._output_lines:

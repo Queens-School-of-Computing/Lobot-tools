@@ -89,19 +89,22 @@ class JobsScreen(Screen):
         if job is None:
             footer.update(r"[dim]Esc/q/\[b] close[/]")
         elif job.status == "running":
+            where = f"  output: {job.log_path}" if job.log_path else ""
             footer.update(
-                r"[dim]\[b] background — job keeps running in dashboard  "
-                r"\[k] kill job (press twice to confirm)[/]"
+                r"[dim]\[b] background — the job keeps running, even if you quit lobot-tui  "
+                rf"\[k] kill job (press twice to confirm){where}[/]"
             )
         elif job.status == "done":
             config_hint = r"  \[C] view config" if job.title == "apply-config" else ""
             hub_hint = r"  \[R] restart hub" if job.title == "sync-groups" else ""
             html_hint = r"  \[t] view HTML in terminal" if self._output_path else ""
-            footer.update(rf"[green]Completed (exit 0)[/]  [dim]Esc/q/\[b] close  \[s] save{config_hint}{hub_hint}{html_hint}[/]")
+            where = f"  output: {job.log_path}" if job.log_path else ""
+            footer.update(rf"[green]Completed (exit 0)[/]  [dim]Esc/q/\[b] close  \[s] save{config_hint}{hub_hint}{html_hint}{where}[/]")
         else:
             rc = job.returncode if job.returncode is not None else "?"
             config_hint = r"  \[C] view config" if job.title == "apply-config" else ""
-            footer.update(rf"[red]Failed (exit {rc})[/]  [dim]Esc/q/\[b] close  \[s] save{config_hint}[/]")
+            where = f"  output: {job.log_path}" if job.log_path else ""
+            footer.update(rf"[red]Failed (exit {rc})[/]  [dim]Esc/q/\[b] close  \[s] save{config_hint}{where}[/]")
 
     def _poll_output(self) -> None:
         job = self.app.job_manager.current_job

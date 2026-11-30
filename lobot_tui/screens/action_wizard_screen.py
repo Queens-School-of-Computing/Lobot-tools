@@ -27,6 +27,13 @@ def _is_blank(value) -> bool:
     return "selection" in type(value).__name__.lower()
 
 
+def needs_nodes(action: ActionDef) -> bool:
+    """True if the wizard for this action shows a node list."""
+    return any(
+        f.field_type in ("node_exclude", "node_single", "node_target") for f in action.fields
+    )
+
+
 class ActionWizardScreen(ModalScreen):
     """
     Shows input fields for an ActionDef.
@@ -42,16 +49,15 @@ class ActionWizardScreen(ModalScreen):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
-    def __init__(self, action: ActionDef) -> None:
+    def __init__(self, action: ActionDef, worker_nodes: list | None = None) -> None:
         super().__init__()
         self._action = action
         self._locked = TOOLS_LOCKED
-        # Pre-fetch nodes synchronously (kubectl is local, fast)
-        has_node_field = any(
-            f.field_type in ("node_exclude", "node_single", "node_target")
-            for f in action.fields
-        )
-        if has_node_field:
+        # The caller fetches the node list off the event loop (see needs_nodes) and passes
+        # it in; fetching here, in __init__, froze the UI while kubectl answered.
+        if worker_nodes is not None:
+            self._worker_nodes = worker_nodes
+        elif needs_nodes(action):
             self._worker_nodes = get_worker_nodes(CONTROL_PLANE, include_control_plane=False)
         else:
             self._worker_nodes = []

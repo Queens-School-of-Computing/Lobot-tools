@@ -39,9 +39,10 @@ class ServiceCollector:
 
     def __init__(self, poster: Widget) -> None:
         self._poster = poster
+        self._task: asyncio.Task | None = None  # keep a reference so the task isn't garbage-collected
 
     def start(self) -> None:
-        asyncio.ensure_future(self._poll())
+        self._task = asyncio.ensure_future(self._poll())
 
     async def _poll(self) -> None:
         while True:
