@@ -110,7 +110,7 @@ def run(probe: Probe | None = None) -> Result:
         groups += [("JupyterHub", lambda: check_hub(r, now, pods, probe)), ("pods", lambda: check_pods(r, now, pods))]
     groups.append(("Longhorn", lambda: check_longhorn(r, now, probe)))
     if nodes is not None:
-        groups.append(("images", lambda: check_images(r, nodes, probe)))
+        groups.append(("images", lambda: check_images(r, now, nodes, probe)))
     groups.append(("certificates", lambda: check_certs(r, now, probe)))
     for what, fn in groups:
         try:
@@ -192,7 +192,8 @@ def _pending_reason(p: dict) -> str:
 def check_hub(r: Result, now, pods: list, probe: Probe) -> None:
     jh = [p for p in pods if p["metadata"].get("namespace") == C.JHUB_NS]
     comp = lambda p: p["metadata"].get("labels", {}).get("component", "")  # noqa: E731
-    hub = {"hub_ready": False, "proxy_ready": False, "proxy_fd": None, "proxy_rss_kb": None, "version": None}
+    hub = {"hub_ready": False, "proxy_ready": False, "proxy_fd": None, "proxy_rss_kb": None, "version": None,
+           "hub_fd": None, "hub_nofile": None}
     for role in ("hub", "proxy"):
         ps = [p for p in jh if comp(p) == role and p.get("status", {}).get("phase") != "Succeeded"]
         ok = any(_cond(p, "Ready") == "True" for p in ps)
@@ -218,6 +219,16 @@ def check_hub(r: Result, now, pods: list, probe: Probe) -> None:
                               f"kubectl -n {C.JHUB_NS} delete pod {p['metadata']['name']})")
                 except ProbeError as ex:
                     r.couldnt("the proxy's open files", ex)
+            if role == "hub" and _cond(p, "Ready") == "True":
+                try:
+                    _, fd, soft = probe.hub_usage(p["metadata"]["name"])
+                    hub["hub_fd"], hub["hub_nofile"] = fd, soft
+                    if fd >= C.HUB_FD:
+                        r.add("hub:hub:files", "JupyterHub", "warn",
+                              f"The hub holds {fd} open files (limit {soft}): near \"Too many open files\", which breaks "
+                              f"spawns. Raise the limit (PROXY-FD-WATCHDOG, Hub FD check) or restart the hub")
+                except ProbeError as ex:
+                    r.couldnt("the hub's open files", ex)
     try:
         hub["version"] = probe.hub_api()
     except ProbeError as ex:
@@ -383,11 +394,11 @@ def parse_auto_pull(text: str) -> dict[str, set]:
     return out
 
 
-def check_images(r: Result, nodes: list, probe: Probe) -> None:
+def check_images(r: Result, now, nodes: list, probe: Probe) -> None:
     """Which node has which image. Images aren't meant to be everywhere: auto-pull-images keeps each nightly on the
     nodes its config names, and anything else is pulled by the first server that needs it (slower, but it works).
     So the problem is only a node auto-pull-images should have kept it on, without it: its pull failed."""
-    info = {"offered": [], "auto_pull": {}, "nodes": 0, "on": {}, "missing": {}}
+    info = {"offered": [], "auto_pull": {}, "nodes": 0, "on": {}, "missing": {}, "nightly": {}}
     r.facts["images"] = info
     try:
         info["offered"] = list(dict.fromkeys(IMAGE_RE.findall(probe.runtime_setting())))
@@ -413,10 +424,49 @@ def check_images(r: Result, nodes: list, probe: Probe) -> None:
                           if name not in auto[img] and img not in have and not full)
             if gone:
                 info["missing"][img] = gone
+    check_nightlies(r, now, auto, [w[0] for w in workers], probe)
     for img, where in info["missing"].items():
         r.add(f"img:{img}", "Images & certs", "warn",
               f"{img.split('/')[-1]} isn't on {', '.join(where)}, though auto-pull-images keeps it there "
               f"(its pull failed? see {C.CLUSTER_DIR}/logs/auto-pull-*.log)", grace=C.IMAGE_GRACE_H * 60)
+
+
+def check_nightlies(r: Result, now, auto: dict, workers: list, probe: Probe) -> None:
+    """Is each auto-pulled nightly the one DockerHub has now, on every node auto-pull-images keeps it on? Its cache
+    holds the DockerHub digest it pulled per node, so this compares exactly. And has the build pushed lately?
+    It skips nights with no changes (and mails saying so), so one quiet night is only a note; two are a warning."""
+    cache = probe.pull_cache()
+    for img, excluded in auto.items():
+        try:
+            hub = probe.dockerhub_tag(img)
+        except ProbeError as ex:
+            r.couldnt(f"DockerHub for {img.split(':')[-1]}", ex)
+            continue
+        slug = img.replace("/", "_").replace(":", "_").replace(" ", "_")
+        expected = [n for n in workers if n not in excluded]
+        have = {n: cache.get(f"{slug}___{n}") for n in expected}
+        current = [n for n, c in have.items() if c and c[0] == hub["digest"]]
+        stale = sorted(n for n in expected if n not in current)
+        pulled_at = max((have[n][1] for n in current), default=None)
+        pushed = hub["last_updated"]
+        age_h = (now - pushed).total_seconds() / 3600
+        short = img.split(":")[-1]
+        r.facts["images"]["nightly"][img] = {
+            "pushed": pushed.isoformat(timespec="minutes"), "nodes": len(expected), "current": len(current),
+            "stale": stale,
+            "pulled": dt.datetime.fromtimestamp(pulled_at, dt.timezone.utc).isoformat(timespec="minutes")
+            if pulled_at else None}
+        if stale and age_h > C.NIGHTLY_PULL_GRACE_H:
+            r.add(f"nightly:{img}:notpulled", "Images & certs", "warn",
+                  f"{short}, pushed {ago(now, pushed)} ago, isn't pulled yet on {', '.join(stale)} "
+                  f"(auto-pull-images runs hourly at :45; see {C.CLUSTER_DIR}/logs/auto-pull-*.log)")
+        if age_h > C.NIGHTLY_WARN_H:
+            r.add(f"nightly:{img}:quiet", "Images & certs", "warn",
+                  f"No new {short} on DockerHub for {ago(now, pushed)}: the nightly build hasn't pushed for two nights. "
+                  f"Is it running? (Its own mail says \"no changes\" on a quiet night)")
+        elif age_h > C.NIGHTLY_NOTE_H:
+            r.add(f"nightly:{img}:quiet", "Images & certs", "note",
+                  f"No new {short} on DockerHub for {ago(now, pushed)} (the build skips nights with no changes)")
 
 
 def check_certs(r: Result, now, probe: Probe) -> None:

@@ -94,6 +94,8 @@ def _hub(r: Result) -> str:
     if fd is not None:
         bits.append(f"proxy: {fd} open files, {hub['proxy_rss_kb'] // 1024} MB (alert at {C.PROXY_FD}, "
                     f"{C.PROXY_RSS_KB // 1024} MB)")
+    if hub.get("hub_fd") is not None:
+        bits.append(f"hub: {hub['hub_fd']} open files of {hub['hub_nofile']} (alert at {C.HUB_FD})")
     out = T.h2("JupyterHub") + T.para(" · ".join(bits))
     if users:
         rows = [[u["user"], u["node"] or "(not placed)", u["gpus"] or "", _local(u["since"], "%a %d %b %H:%M"),
@@ -158,6 +160,18 @@ def _images_certs(r: Result) -> str:
                      where, auto])
     if rows:
         out += T.table(["Image", "Nodes that have it", ""], rows, mono_cols=(0,), widths=("", "", "200"))
+    nightly = im.get("nightly", {})
+    if nightly:
+        nrows = []
+        for img, n in nightly.items():
+            state = ((f"behind on {', '.join(n['stale'])}", "#9a6700") if n["stale"]
+                     else ("current everywhere", T.GREEN))
+            nrows.append([img.split(":")[-1], _local(n["pushed"], "%a %d %b %H:%M"),
+                          _local(n["pulled"], "%a %d %b %H:%M") if n["pulled"] else "—",
+                          f"{n['current']} of {n['nodes']}", state])
+        out += T.h2("Nightlies (auto-pull-images)") + T.table(
+            ["Tag", "Pushed to DockerHub", "Last pulled", "Nodes", ""], nrows, mono_cols=(0,),
+            widths=("", "120", "120", "60", "170"), nowrap_cols=(1, 2))
         out += T.note("An image a node doesn't have is pulled by the first server that needs it there (slower, but it "
                       "works). Only a node auto-pull-images.conf says should have it, without it, is a problem.")
     bits = []

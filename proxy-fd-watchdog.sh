@@ -2,6 +2,9 @@
 #
 # proxy-fd-watchdog.sh
 #
+# RETIRED 2026-12-01: lobot-status (lobot_status/, LOBOT-STATUS.md) does both checks, mailing once when a
+# problem starts and once when it clears. Disable this one: sudo systemctl disable --now proxy-fd-watchdog.timer
+#
 # Periodic health check for the JupyterHub configurable-http-proxy pod.
 #
 # Background: the proxy pod has a known file-descriptor/memory leak

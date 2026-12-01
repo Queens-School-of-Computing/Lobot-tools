@@ -1,5 +1,17 @@
 # proxy-fd-watchdog — JupyterHub Proxy Leak Alert
 
+> **Retired 2026-12-01.** lobot-status does both checks now, with the same thresholds: the proxy's open files and
+> memory, and the hub process's open files. It mails once when a problem starts and once when it clears, instead of
+> every 2 hours, and shows the numbers in its hourly report (see [LOBOT-STATUS.md](LOBOT-STATUS.md)). To retire the
+> watchdog on lobot:
+>
+> ```sh
+> sudo systemctl disable --now proxy-fd-watchdog.timer
+> ```
+>
+> The script stays in the repo for reference. The background below still explains the leak and the hub's open-file
+> limit, and the restart and prlimit commands still apply.
+
 ## Overview
 
 A periodic health check for the JupyterHub `configurable-http-proxy` pod. It watches for a known file-descriptor/memory leak that causes severe, cluster-wide JupyterHub latency, and emails an alert before the leak becomes user-impacting.

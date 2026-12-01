@@ -237,10 +237,14 @@ TO_EMAIL="aaron.visser+lobot@queensu.ca,whb1+lobot@queensu.ca"
 | `FROM_EMAIL` | Sender address |
 | `TO_EMAIL` | Recipient(s), comma-separated |
 
-Email is sent via Python 3 `smtplib` on the control plane. The body is a
-dark-themed HTML page with monospace font and a colour-coded status banner
-(green for success, red for failure). Emoji in log output are colour-coded
-with inline spans. Email is sent on every run — live, failed, and dry-run.
+Email is sent via Python 3 `smtplib` on the control plane. The body is in the
+QSC report theme, the same look as lobot-status and socdocs' reports: the
+Queen's blue header, a banner (green for success, red for failure, gold for a
+dry run), then the run's log with its lines coloured by their marks (❌ red,
+⚠️ amber, ✅ green, `===` headings blue). It's made by `lobot_status/qsc_mail.py`
+beside the script; if that fails, the script's own plain body is sent instead,
+so a mail always goes out. Email is sent on every run — live, failed, and
+dry-run. (Same for `image-cleanup.sh` and `auto-pull-images.sh`.)
 
 Subject line format:
 - `✅ image-pull.sh complete | gpu-jupyter-latest | N node(s) pulled`
@@ -558,10 +562,11 @@ automatically triggers `image-pull.sh` when a new digest is detected. Designed
 to run as a cron job on the control plane so the cluster pre-fetches nightly
 image updates without manual intervention.
 
-A single admin HTML email is sent per run covering all pulls and failures.
-Optionally, a brief faculty notification email is sent to node owners when
-their node receives an updated image. Runs where all nodes are already
-up to date produce no email (silent).
+An admin email is sent only when a pull failed (since 2026-12-01; a run that
+pulled is routine, about one a night, and lobot-status's hourly report shows
+each nightly's DockerHub push and pull, and mails if one isn't pulled within 3
+hours). Optionally, a brief faculty notification email is sent to node owners
+when their node receives an updated image.
 
 ### Config File
 
@@ -702,10 +707,12 @@ the run continues.
 
 #### Admin summary email
 
-Sent to `TO_EMAIL` when any pull ran or failed. Silent (no email) when all
-nodes are already up to date. Subject line format:
+Sent to `TO_EMAIL` only when a pull failed. A run that only pulled sends
+nothing (its log says so): lobot-status's hourly report shows each nightly
+(pushed to DockerHub when, pulled when, on how many nodes) and mails when one
+pushed over 3 hours ago isn't pulled, or when DockerHub has had no new nightly
+for 48 hours (see [LOBOT-STATUS.md](LOBOT-STATUS.md)). Subject line format:
 
-- `✅ Auto-pull complete | N pulled | YYYY-MM-DD`
 - `❌ Auto-pull FAILED | N pulled, N failed | YYYY-MM-DD`
 
 The email body includes the disk space before/after pull and the SUMMARY block
@@ -717,7 +724,7 @@ When a node's pull succeeds and the tag's config line includes `notify=`,
 a brief plain-language email is sent to the specified addresses listing the
 updated image(s). Recipients are **deduplicated across all tags** — a faculty
 member subscribed to multiple tags receives one email listing all updated images,
-not one email per tag.
+not one email per tag. It's in the QSC theme too, with a plain fallback.
 
 Email is configured at the top of the script — same variables as `image-pull.sh`
 (see above for the full reference).

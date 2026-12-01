@@ -106,6 +106,51 @@ class Probe:
                 continue
         return out
 
+    def hub_usage(self, pod: str) -> tuple[int, int, int]:
+        """(pid, open files, soft open-file limit) of the jupyterhub process in the hub pod, found as proxy-fd-watchdog
+        did: under tini it isn't PID 1, so by its second argument, exactly .../bin/jupyterhub (which skips tini, the
+        idle culler, and this probe's own sh)."""
+        probe = ('for p in /proc/[0-9]*; do [ "${p#/proc/}" = "$$" ] && continue; '
+                 'arg1=$(tr "\\0" "\\n" < $p/cmdline 2>/dev/null | sed -n 2p); '
+                 'case "$arg1" in */bin/jupyterhub) echo "${p#/proc/} $(ls $p/fd | wc -l) '
+                 '$(grep "Max open files" $p/limits | awk "{print \\$4}")"; break ;; esac; done')
+        try:
+            p = subprocess.run([C.KUBECTL, "-n", C.JHUB_NS, "exec", pod, "-c", "hub", "--", "sh", "-c", probe],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            raise ProbeError(str(ex)) from ex
+        nums = p.stdout.split()
+        if p.returncode or len(nums) < 3 or not all(n.isdigit() for n in nums[:3]):
+            raise ProbeError(p.stderr.strip()[:200] or f"no jupyterhub process found ({p.stdout.strip()[:80]!r})")
+        return int(nums[0]), int(nums[1]), int(nums[2])
+
+    def dockerhub_tag(self, image: str) -> dict:
+        """DockerHub's record of a tag, as auto-pull-images reads it: {"digest", "last_updated" (datetime)}."""
+        name, tag = image.rsplit(":", 1)
+        url = f"https://hub.docker.com/v2/repositories/{name}/tags/{tag}/"
+        try:
+            with urllib.request.urlopen(url, timeout=20) as r:
+                d = json.loads(r.read(1_000_000))
+        except Exception as ex:  # noqa: BLE001
+            raise ProbeError(f"DockerHub: {ex}") from ex
+        when = d.get("tag_last_pushed") or d.get("last_updated") or ""
+        try:
+            pushed = dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
+        except ValueError as ex:
+            raise ProbeError(f"DockerHub: no push time for {tag}") from ex
+        return {"digest": d.get("digest", ""), "last_updated": pushed}
+
+    def pull_cache(self) -> dict[str, tuple[str, float]]:
+        """auto-pull-images' cache: {file name: (digest it pulled, when)}. Empty if there's none."""
+        out = {}
+        try:
+            for f in C.AUTO_PULL_CACHE.iterdir():
+                if f.is_file():
+                    out[f.name] = (f.read_text().strip(), f.stat().st_mtime)
+        except OSError:
+            pass
+        return out
+
     def auto_pull_conf(self) -> str:
         """auto-pull-images.conf: which images it keeps on which nodes. "" if there's none."""
         try:

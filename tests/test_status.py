@@ -74,6 +74,9 @@ class FakeProbe:
         self.lnodes = kw.get("lnodes", [lh_node("gpu1"), lh_node("gpu2")])
         self.images = kw.get("images", [IMG_A, IMG_B])
         self.auto = kw.get("auto", "")
+        self.hubfd = kw.get("hubfd", (7, 13, 4096))
+        self.dockerhub = kw.get("dockerhub")          # image -> (digest, pushed); None: every tag pushed 2 h ago
+        self.cache = kw.get("cache", {})
         self.proxy = kw.get("proxy", (150, 64000))
         self.hub = kw.get("hub", "5.2.1")
         self.tls = kw.get("tls", NOW + dt.timedelta(days=60))
@@ -108,6 +111,20 @@ class FakeProbe:
 
     def kube_certs(self):
         return self.kcerts
+
+    def hub_usage(self, pod_name):
+        return self.hubfd
+
+    def dockerhub_tag(self, image):
+        if self.dockerhub is None:
+            return {"digest": "sha256:fresh", "last_updated": NOW - dt.timedelta(hours=2)}
+        if image not in self.dockerhub:
+            raise ProbeError("DockerHub: 404")
+        digest, pushed = self.dockerhub[image]
+        return {"digest": digest, "last_updated": pushed}
+
+    def pull_cache(self):
+        return self.cache
 
     def auto_pull_conf(self):
         return self.auto
@@ -411,3 +428,59 @@ def test_main_without_its_folder_says_how_to_make_it(tmp_path, monkeypatch, caps
     monkeypatch.setattr(C, "STATE_DIR", locked / "lobot-status")
     assert M.main(["--hourly"]) == 1
     assert "sudo install -d" in capsys.readouterr().err
+
+
+def test_hub_open_files():
+    """proxy-fd-watchdog's hub check, now here (2026-12-01): mailed once, not every 2 hours."""
+    r = checks.run(FakeProbe(hubfd=(7, 950, 1024)))
+    f = next(f for f in r.findings if f.key == "hub:hub:files")
+    assert f.sev == "warn" and "950" in f.text and "1024" in f.text
+    assert r.facts["hub"]["hub_fd"] == 950
+    assert "hub:hub:files" not in keys(checks.run(FakeProbe()))
+
+
+def slug(img):
+    return img.replace("/", "_").replace(":", "_")
+
+
+def test_nightly_pushed_but_not_pulled():
+    nodes = [node("gpu1", 4, images=(IMG_A,)), node("gpu2", 4, images=(IMG_A,))]
+    pushed = NOW - dt.timedelta(hours=5)
+    cache = {f"{slug(IMG_A)}___gpu1": ("sha256:new", NOW.timestamp() - 3600),
+             f"{slug(IMG_A)}___gpu2": ("sha256:old", NOW.timestamp() - 86400)}
+    r = checks.run(FakeProbe(nodes=nodes, auto=f"tag={IMG_A}\n", dockerhub={IMG_A: ("sha256:new", pushed)}, cache=cache))
+    f = next(f for f in r.findings if f.key == f"nightly:{IMG_A}:notpulled")
+    assert f.sev == "warn" and "gpu2" in f.text and "gpu1" not in f.text
+    n = r.facts["images"]["nightly"][IMG_A]
+    assert n["current"] == 1 and n["nodes"] == 2 and n["stale"] == ["gpu2"]
+    assert "Nightlies" in report.report_html(r, State(), False, NOW)
+    # pushed an hour ago: auto-pull hasn't had its turn yet
+    r = checks.run(FakeProbe(nodes=nodes, auto=f"tag={IMG_A}\n",
+                             dockerhub={IMG_A: ("sha256:new", NOW - dt.timedelta(hours=1))}, cache=cache))
+    assert f"nightly:{IMG_A}:notpulled" not in keys(r)
+
+
+def test_nightly_quiet_note_then_warn():
+    nodes = [node("gpu1", 4, images=(IMG_A,))]
+    cache = {f"{slug(IMG_A)}___gpu1": ("sha256:x", 0)}
+    def run(hours):
+        return checks.run(FakeProbe(nodes=nodes, auto=f"tag={IMG_A}\n", cache=cache,
+                                    dockerhub={IMG_A: ("sha256:x", NOW - dt.timedelta(hours=hours))}))
+    assert not [k for k in keys(run(20)) if k.startswith("nightly:")]
+    assert f"nightly:{IMG_A}:quiet" in keys(run(36), "note")
+    assert f"nightly:{IMG_A}:quiet" in keys(run(50), "warn")
+
+
+def test_dockerhub_down_is_a_couldnt_check():
+    r = checks.run(FakeProbe(nodes=[node("gpu1", 4, images=(IMG_A,))], auto=f"tag={IMG_A}\n", dockerhub={}))
+    assert any(k.startswith("check:DockerHub") for k in keys(r, "warn"))
+
+
+def test_qsc_mail_log_and_notice():
+    from lobot_status import qsc_mail
+    h = qsc_mail.log_mail("❌ Auto-Pull Completed With Errors", "failure", "auto-pull-images.sh",
+                          "=====\n✅ giza: pull complete\n❌ kickstart: pull failed\n<script>\n")
+    assert h.lower().startswith("<!doctype html") and "Had errors" in h
+    assert "kickstart: pull failed" in h and "&lt;script&gt;" in h and "<script>" not in h
+    n = qsc_mail.notice_mail("JupyterHub image updated", ["Ready to use."], ["repo/img:tag"])
+    assert "Ready to use." in n and "repo/img:tag" in n

@@ -1,5 +1,6 @@
 #!/bin/bash
 
+QSC_TOOLS_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"   # for lobot_status.qsc_mail
 NAMESPACE="kube-system"
 LABEL="name=image-cleanup"
 DAEMONSET_FILE="image-cleanup-ds.yaml"
@@ -89,6 +90,12 @@ build_email_body() {
   else
     STATUS_COLOR="#c62828"
     STATUS_LABEL="❌ Completed With Errors"
+  fi
+
+  # The QSC theme (lobot_status/qsc_mail.py, beside this script); if that fails, the plain body below
+  if PYTHONPATH="$QSC_TOOLS_DIR" python3 -m lobot_status.qsc_mail log --title "$STATUS_LABEL" \
+       --status "$STATUS" --script image-cleanup.sh < "$LOG" 2>/dev/null; then
+    return 0
   fi
 
   LOG_CONTENT=$(cat "$LOG" | \

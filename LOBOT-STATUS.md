@@ -22,7 +22,8 @@ too, so its report gives the whole picture.
 |---|---|---|---|
 | JupyterHub | The hub doesn't answer at `https://<host>/hub/api` | critical | 10 min |
 | | The hub or proxy pod isn't ready | critical | 10 min |
-| | The proxy is leaking: open files ≥ 20000 or memory ≥ 1.5 GB (proxy-fd-watchdog's thresholds; the watchdog skips its own proxy check while lobot-status.timer is active, and keeps its hub check) | warning | — |
+| | The proxy is leaking: open files ≥ 20000 or memory ≥ 1.5 GB (proxy-fd-watchdog's thresholds) | warning | — |
+| | The hub process holds ≥ 900 open files (its soft limit is 1024 after a hub restart; "Too many open files" breaks spawns). From proxy-fd-watchdog, which is retired: see PROXY-FD-WATCHDOG.md | warning | — |
 | | The hub or proxy pod restarted in the last 24 hours (a hub restart loses the open-file limit patch) | warning | — |
 | | A user's server hasn't started after 15 min, or is stuck pulling or crash-looping (with Kubernetes' reason, e.g. "Insufficient nvidia.com/gpu") | warning | — |
 | GPUs | A GPU node offers no GPUs to pods (NVIDIA device plugin or GPU operator broken) | warning | 30 min |
@@ -32,6 +33,8 @@ too, so its report gives the whole picture.
 | | A Longhorn node isn't Ready or Schedulable | warning | 10 min |
 | | No backup for 48 hours (the newest of all volumes), or the backup target is unavailable | warning | — / 60 min |
 | Images & certs | An image isn't on a node that `auto-pull-images.conf` says should have it (its pull failed, or something deleted it) | warning | 6 h |
+| | A nightly pushed to DockerHub over 3 hours ago isn't pulled yet on a node auto-pull-images keeps it on (its cache holds the DockerHub digest it pulled per node, so this is exact) | warning | — |
+| | No new nightly on DockerHub for 48 hours: two nights without a push (a note from 30 hours: the build skips nights with no changes, and its own mail says so) | warning | — |
 | | An `image-cleanup-*` or `image-pull-*` pod still running after 2 hours: a leftover that can repeat an old run (an image-cleanup DaemonSet did, hourly for 180 days on kickstart) | warning | — |
 | | `lobot.cs.queensu.ca`'s certificate has under 20 days left (Certbot renews at 30, so renewal is failing); under 7 days, or invalid: critical | warning | — |
 | | A kubeadm certificate (`/etc/kubernetes/pki`, `admin.conf` and the other kubeconfigs) runs out within 30 days (7: critical) | warning | — |
@@ -154,6 +157,7 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `SMTP` | `smtp://innovate.cs.queensu.ca:25` | |
 | `STATE_DIR` | `/var/lib/lobot-status` | state.json, zabbix.json, run.lock |
 | `PROXY_FD`, `PROXY_RSS_KB` | `20000`, `1500000` | as proxy-fd-watchdog |
+| `HUB_FD` | `900` | the hub process's open files, as proxy-fd-watchdog |
 | `SPAWN_STUCK_MIN`, `POD_STUCK_MIN` | `15`, `15` | |
 | `DISK_WARN_PCT`, `DISK_CRIT_PCT` | `80`, `90` | Longhorn disks |
 | `BACKUP_MAX_AGE_H` | `48` | |
@@ -161,6 +165,9 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `TLS_WARN_DAYS`, `TLS_CRIT_DAYS` | `20`, `7` | |
 | `KUBE_CERT_WARN_DAYS`, `KUBE_CERT_CRIT_DAYS` | `30`, `7` | |
 | `IMAGE_GRACE_H` | `6` | a new nightly, before auto-pull-images has pulled it |
+| `NIGHTLY_PULL_GRACE_H` | `3` | a nightly pushed this long ago and not pulled: warn |
+| `NIGHTLY_NOTE_H`, `NIGHTLY_WARN_H` | `30`, `48` | no new nightly on DockerHub this long: a note, then a warning |
+| `AUTO_PULL_CACHE` | `/opt/Lobot/tools/pull-digests` | auto-pull-images' record of what it pulled where |
 | `AUTO_PULL_CONF` | `/opt/Lobot/tools/auto-pull-images.conf` | |
 | `GPU_POD_LONG_DAYS` | `7` | the note about pods holding GPUs |
 
@@ -206,6 +213,7 @@ first one.
 | `lobot_status/probe.py` | everything it reads from the cluster and the network (the tests replace it) |
 | `lobot_status/state.py` | started / cleared |
 | `lobot_status/report.py` | the report, the email and zabbix.json |
+| `lobot_status/qsc_mail.py` | the mails of image-pull.sh, image-cleanup.sh and auto-pull-images.sh in the same theme (they fall back to their own) |
 | `lobot_status/qsc_theme.py` | the QSC report theme, the sender and the publisher: a copy of qsc-dns's `tui/dns_mail.py`; keep in step |
 | `lobot_status/config.py` | settings |
 | `lobot-status.service`, `lobot-status.timer` | |

@@ -1,3 +1,5 @@
+# RETIRED 2026-12-01 (lobot-status does its checks): sudo systemctl disable --now proxy-fd-watchdog.timer
+#
 # Install:
 #   sudo cp /opt/Lobot/tools/proxy-fd-watchdog.{service,timer} /etc/systemd/system/
 #   sudo systemctl daemon-reload

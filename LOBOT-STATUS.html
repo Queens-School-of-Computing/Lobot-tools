@@ -38,7 +38,13 @@ too, so its report gives the whole picture.</p>
 </tr>
 <tr>
 <td></td>
-<td>The proxy is leaking: open files ≥ 20000 or memory ≥ 1.5 GB (proxy-fd-watchdog's thresholds; the watchdog skips its own proxy check while lobot-status.timer is active, and keeps its hub check)</td>
+<td>The proxy is leaking: open files ≥ 20000 or memory ≥ 1.5 GB (proxy-fd-watchdog's thresholds)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>The hub process holds ≥ 900 open files (its soft limit is 1024 after a hub restart; "Too many open files" breaks spawns). From proxy-fd-watchdog, which is retired: see PROXY-FD-WATCHDOG.md</td>
 <td>warning</td>
 <td>—</td>
 </tr>
@@ -95,6 +101,18 @@ too, so its report gives the whole picture.</p>
 <td>An image isn't on a node that <code>auto-pull-images.conf</code> says should have it (its pull failed, or something deleted it)</td>
 <td>warning</td>
 <td>6 h</td>
+</tr>
+<tr>
+<td></td>
+<td>A nightly pushed to DockerHub over 3 hours ago isn't pulled yet on a node auto-pull-images keeps it on (its cache holds the DockerHub digest it pulled per node, so this is exact)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>No new nightly on DockerHub for 48 hours: two nights without a push (a note from 30 hours: the build skips nights with no changes, and its own mail says so)</td>
+<td>warning</td>
+<td>—</td>
 </tr>
 <tr>
 <td></td>
@@ -291,6 +309,11 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 <td>as proxy-fd-watchdog</td>
 </tr>
 <tr>
+<td><code>HUB_FD</code></td>
+<td><code>900</code></td>
+<td>the hub process's open files, as proxy-fd-watchdog</td>
+</tr>
+<tr>
 <td><code>SPAWN_STUCK_MIN</code>, <code>POD_STUCK_MIN</code></td>
 <td><code>15</code>, <code>15</code></td>
 <td></td>
@@ -324,6 +347,21 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 <td><code>IMAGE_GRACE_H</code></td>
 <td><code>6</code></td>
 <td>a new nightly, before auto-pull-images has pulled it</td>
+</tr>
+<tr>
+<td><code>NIGHTLY_PULL_GRACE_H</code></td>
+<td><code>3</code></td>
+<td>a nightly pushed this long ago and not pulled: warn</td>
+</tr>
+<tr>
+<td><code>NIGHTLY_NOTE_H</code>, <code>NIGHTLY_WARN_H</code></td>
+<td><code>30</code>, <code>48</code></td>
+<td>no new nightly on DockerHub this long: a note, then a warning</td>
+</tr>
+<tr>
+<td><code>AUTO_PULL_CACHE</code></td>
+<td><code>/opt/Lobot/tools/pull-digests</code></td>
+<td>auto-pull-images' record of what it pulled where</td>
 </tr>
 <tr>
 <td><code>AUTO_PULL_CONF</code></td>
@@ -443,6 +481,10 @@ first one.</p>
 <tr>
 <td><code>lobot_status/report.py</code></td>
 <td>the report, the email and zabbix.json</td>
+</tr>
+<tr>
+<td><code>lobot_status/qsc_mail.py</code></td>
+<td>the mails of image-pull.sh, image-cleanup.sh and auto-pull-images.sh in the same theme (they fall back to their own)</td>
 </tr>
 <tr>
 <td><code>lobot_status/qsc_theme.py</code></td>

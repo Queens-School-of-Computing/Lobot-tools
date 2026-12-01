@@ -52,6 +52,7 @@ KUBECTL = setting("KUBECTL", "kubectl")
 KUBE_PKI = Path(setting("KUBE_PKI", "/etc/kubernetes/pki"))
 KUBE_CONFS = Path(setting("KUBE_CONFS", "/etc/kubernetes"))     # admin.conf etc. carry certificates too
 AUTO_PULL_CONF = Path(setting("AUTO_PULL_CONF", "/opt/Lobot/tools/auto-pull-images.conf"))  # which node keeps which image
+AUTO_PULL_CACHE = Path(setting("AUTO_PULL_CACHE", "/opt/Lobot/tools/pull-digests"))  # what it pulled where (digests)
 RUNTIME_URL = setting("RUNTIME_URL",
                       "https://raw.githubusercontent.com/Queens-School-of-Computing/Lobot/main/runtime_setting.yaml")
 
@@ -72,6 +73,8 @@ MAIL_TO = [a for a in setting("MAIL_TO", "aaron.visser+lobot@queensu.ca,whb1+lob
 # ── thresholds ─────────────────────────────────────────────────────────────────
 PROXY_FD = setting("PROXY_FD", 20000)              # as proxy-fd-watchdog: healthy ~150
 PROXY_RSS_KB = setting("PROXY_RSS_KB", 1500000)    # healthy ~64 MB
+HUB_FD = setting("HUB_FD", 900)                    # jupyterhub's open files (from proxy-fd-watchdog): healthy ~13,
+                                                   # its soft limit is 1024 after a hub restart
 SPAWN_STUCK_MIN = setting("SPAWN_STUCK_MIN", 15)   # a user's server still starting after this long
 POD_STUCK_MIN = setting("POD_STUCK_MIN", 15)       # a system pod Pending / not ready this long
 DISK_WARN_PCT = setting("DISK_WARN_PCT", 80)       # Longhorn disk use
@@ -84,6 +87,9 @@ KUBE_CERT_WARN_DAYS = setting("KUBE_CERT_WARN_DAYS", 30)  # kubeadm's certificat
 KUBE_CERT_CRIT_DAYS = setting("KUBE_CERT_CRIT_DAYS", 7)
 IMAGE_GRACE_H = setting("IMAGE_GRACE_H", 6)        # a new nightly, not yet pulled by auto-pull-images
 GPU_POD_LONG_DAYS = setting("GPU_POD_LONG_DAYS", 7)  # a note, never mailed
+NIGHTLY_PULL_GRACE_H = setting("NIGHTLY_PULL_GRACE_H", 3)  # a nightly pushed this long ago and not pulled: warn
+NIGHTLY_NOTE_H = setting("NIGHTLY_NOTE_H", 30)     # no new nightly on DockerHub for this long: a note (the build
+NIGHTLY_WARN_H = setting("NIGHTLY_WARN_H", 48)     # skips nights with no changes); this long (two nights): warn
 EVENT_KEEP_DAYS = 8
 
 try:  # the lab names the dashboard uses, when lobot_collector is beside us

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # ── Configuration ──────────────────────────────────────────────────────────────
+QSC_TOOLS_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"   # for lobot_status.qsc_mail
 CONFIG_FILE="/opt/Lobot/tools/auto-pull-images.conf"
 CACHE_DIR="/opt/Lobot/tools/pull-digests"
 TOOLS_DIR="${LOBOT_CLUSTER_DIR:-/opt/Lobot}/tools"
@@ -185,6 +186,12 @@ build_email_body() {
         STATUS_LABEL="❌ Auto-Pull Completed With Errors"
     fi
 
+    # The QSC theme (lobot_status/qsc_mail.py, beside this script); if that fails, the plain body below
+    if PYTHONPATH="$QSC_TOOLS_DIR" python3 -m lobot_status.qsc_mail log --title "$STATUS_LABEL" \
+         --status "$STATUS" --script auto-pull-images.sh < "$LOG" 2>/dev/null; then
+      return 0
+    fi
+
     LOG_CONTENT=$(cat "$LOG" | \
         sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' | \
         sed 's/✅/<span style="color:#2e7d32">✅/g' | \
@@ -227,6 +234,15 @@ send_notify_email() {
 
     local BODY_FILE
     BODY_FILE=$(mktemp)
+    # The QSC theme (lobot_status/qsc_mail.py); if that fails, the plain body below
+    local ITEM_ARGS=()
+    while IFS= read -r t; do [ -n "$t" ] && ITEM_ARGS+=(--item "$t"); done <<< "$TAGS_LIST"
+    if PYTHONPATH="$QSC_TOOLS_DIR" python3 -m lobot_status.qsc_mail notice --title "JupyterHub image updated" \
+         --para "A new nightly image has been pulled to your cluster node(s) and is ready to use." \
+         --para "To use it, stop your JupyterHub server and start a new one: the new image is used automatically." \
+         --para "Updated image(s):" "${ITEM_ARGS[@]}" > "$BODY_FILE" 2>/dev/null; then
+        :
+    else
     cat > "$BODY_FILE" <<BODYEOF
 <html>
 <body style="font-family: sans-serif; background-color: #f5f5f5; padding: 30px;">
@@ -245,6 +261,7 @@ ${TAGS_HTML}
 </body>
 </html>
 BODYEOF
+    fi
 
     python3 <<PYEOF
 import smtplib, socket
@@ -551,16 +568,15 @@ if [ ${#NOTIFY_MAP[@]} -gt 0 ] && [ "$EMAIL_ENABLED" = "true" ]; then
     done
 fi
 
-if [ $PULLED_COUNT -gt 0 ] || [ $FAILED_COUNT -gt 0 ]; then
+# Mail only when something failed. A run that pulled is routine (about one a night): lobot-status's hourly report
+# shows each nightly's DockerHub push and pull, and mails if one isn't pulled within 3 hours (LOBOT-STATUS.md).
+if [ $FAILED_COUNT -gt 0 ]; then
     BODY_TMP=$(mktemp)
-    if [ $FAILED_COUNT -gt 0 ]; then
-        build_email_body "$LOG_FILE" "failure" > "$BODY_TMP"
-        SUBJECT="❌ Auto-pull FAILED | ${PULLED_COUNT} pulled, ${FAILED_COUNT} failed | $(date '+%Y-%m-%d')"
-    else
-        build_email_body "$LOG_FILE" "success" > "$BODY_TMP"
-        SUBJECT="✅ Auto-pull complete | ${PULLED_COUNT} pulled | $(date '+%Y-%m-%d')"
-    fi
+    build_email_body "$LOG_FILE" "failure" > "$BODY_TMP"
+    SUBJECT="❌ Auto-pull FAILED | ${PULLED_COUNT} pulled, ${FAILED_COUNT} failed | $(date '+%Y-%m-%d')"
     send_email "$SUBJECT" "$BODY_TMP"
+elif [ $PULLED_COUNT -gt 0 ]; then
+    log " ${PULLED_COUNT} pulled, none failed — no email (lobot-status's report shows it)."
 else
     log " No changes detected — no email sent."
 fi
