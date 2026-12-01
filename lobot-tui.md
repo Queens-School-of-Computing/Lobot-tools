@@ -91,6 +91,19 @@ curl -s http://localhost:9095/api/state | python3 -m json.tool
 
 lobot-tui reads exclusively from this service (`svc` tag always shown in the status bar). If the service is not running, lobot-tui displays an error in the status bar with the command to start it — there is no kubectl fallback.
 
+**Its mails** (to the same people as lobot-status). It mails when it **starts** and when it **stops** cleanly, in
+the QSC theme with a text part. The start mail says why it started: after a clean stop (a deploy, a restart, a
+reboot), or after the last run ended **without** one (a crash or a kill, in gold), and which commit is running. A
+crash loop doesn't mail every 15 seconds: after 3 starts in 10 minutes, one "Restarting repeatedly" mail, then
+nothing until it has stayed up 10 minutes, when "Running steadily again" says so. Its record of runs is
+`/opt/Lobot/resource_collector_data/collector-runs.json`. A mail never holds it up: SMTP has a timeout, and the
+start mail goes out after polling has begun.
+
+It doesn't mail when it's **up but its data is stale** (kubectl failing: it keeps writing the last good data, with a
+fresh time), or when it's down without a stop (a crash before it can mail). lobot-status checks those every hour
+and mails them: the collector not answering on port 9095, no pods or nodes from kubectl for 5 minutes (with
+kubectl's error), or `current.json` not written for 5 minutes (see [LOBOT-STATUS.md](LOBOT-STATUS.md)).
+
 **Deploying updates to the collector:**
 
 > **Important:** `parsers.py` lives inside `lobot_tui/data/` and is imported by the collector service. After pulling updates, always restart the collector to pick up any changes to shared code:
@@ -947,7 +960,7 @@ tools/lobot_collector/      lobot-collector service (shared data collection)
   collector.py              Async kubectl polling loops for pods, nodes, and Longhorn disk; maintains ClusterState; pub/sub queue
   server.py                 aiohttp HTTP server: GET /api/state, GET /api/events (SSE)
   writer.py                 Renders and writes current.json in the legacy format (atomic write)
-  notifier.py               Email notifications on startup/shutdown/error (30-min cooldown)
+  notifier.py               Start/stop mails: clean stop or crash, crash-loop guard, QSC theme
   requirements-collector.txt  Python dependencies (aiohttp)
 tools/lobot-collector.sh    Shell launcher for the service
 tools/lobot-collector.service  systemd unit file

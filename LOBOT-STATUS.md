@@ -40,6 +40,8 @@ too, so its report gives the whole picture.
 | | A kubeadm certificate (`/etc/kubernetes/pki`, `admin.conf` and the other kubeconfigs) runs out within 30 days (7: critical) | warning | — |
 | Cluster | A node is Not Ready (critical), or under memory, disk or PID pressure | | 10 min |
 | | A system pod is crash-looping, can't pull, or has been Pending or not ready for 15 min | warning | 10 min |
+| | lobot-collector (behind /hub/status, lobot-tui, lobot-metrics) isn't answering, has had no pods or nodes from kubectl for 5 minutes, or hasn't written `current.json` for 5 minutes. Its own mails only say when it starts and stops | warning | 5–10 min |
+| | lobot-metrics hasn't recorded a snapshot for 45 minutes (usage isn't being counted for billing) | warning | — |
 | | A check couldn't run (kubectl failed, etc.) | warning | 60 min |
 
 **Notes** appear in the report but are never mailed. They cover cordoned nodes, pods that have held GPUs for over
@@ -157,6 +159,8 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `SMTP` | `smtp://innovate.cs.queensu.ca:25` | |
 | `STATE_DIR` | `/var/lib/lobot-status` | state.json, zabbix.json, run.lock |
 | `PROXY_FD`, `PROXY_RSS_KB` | `20000`, `1500000` | as proxy-fd-watchdog |
+| `COLLECTOR_STALE_MIN` | `5` | lobot-collector's data older than this: warn |
+| `METRICS_STALE_MIN` | `45` | lobot-metrics' newest snapshot older than this: warn |
 | `HUB_FD` | `900` | the hub process's open files, as proxy-fd-watchdog |
 | `SPAWN_STUCK_MIN`, `POD_STUCK_MIN` | `15`, `15` | |
 | `DISK_WARN_PCT`, `DISK_CRIT_PCT` | `80`, `90` | Longhorn disks |

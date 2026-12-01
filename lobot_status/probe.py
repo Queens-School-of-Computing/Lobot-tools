@@ -151,6 +151,22 @@ class Probe:
             pass
         return out
 
+    def collector_state(self) -> dict:
+        """lobot-collector's own view: when it last got pods and nodes from kubectl, and its errors if failing."""
+        try:
+            with urllib.request.urlopen(C.COLLECTOR_URL, timeout=15) as r:
+                d = json.loads(r.read(50_000_000))
+        except Exception as ex:  # noqa: BLE001
+            raise ProbeError(f"{C.COLLECTOR_URL}: {ex}") from ex
+        return {k: d.get(k) for k in ("last_pods_update", "last_nodes_update", "pods_error", "nodes_error")}
+
+    def collector_file(self) -> dt.datetime | None:
+        """When current.json (what /hub/status shows) was last written. None if there's none."""
+        try:
+            return dt.datetime.fromtimestamp(C.COLLECTOR_FILE.stat().st_mtime, dt.timezone.utc)
+        except OSError:
+            return None
+
     def metrics_latest(self) -> dt.datetime | None:
         """When lobot-metrics last wrote a snapshot (its database, read-only). None if there's no database."""
         import sqlite3

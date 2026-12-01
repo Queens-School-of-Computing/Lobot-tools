@@ -71,6 +71,17 @@ sudo journalctl -u lobot-collector -f
 # Verify the HTTP API (should return ClusterState JSON)
 curl -s http://localhost:9095/api/state | python3 -m json.tool</code></pre>
 <p>lobot-tui reads exclusively from this service (<code>svc</code> tag always shown in the status bar). If the service is not running, lobot-tui displays an error in the status bar with the command to start it — there is no kubectl fallback.</p>
+<p><strong>Its mails</strong> (to the same people as lobot-status). It mails when it <strong>starts</strong> and when it <strong>stops</strong> cleanly, in
+the QSC theme with a text part. The start mail says why it started: after a clean stop (a deploy, a restart, a
+reboot), or after the last run ended <strong>without</strong> one (a crash or a kill, in gold), and which commit is running. A
+crash loop doesn't mail every 15 seconds: after 3 starts in 10 minutes, one "Restarting repeatedly" mail, then
+nothing until it has stayed up 10 minutes, when "Running steadily again" says so. Its record of runs is
+<code>/opt/Lobot/resource_collector_data/collector-runs.json</code>. A mail never holds it up: SMTP has a timeout, and the
+start mail goes out after polling has begun.</p>
+<p>It doesn't mail when it's <strong>up but its data is stale</strong> (kubectl failing: it keeps writing the last good data, with a
+fresh time), or when it's down without a stop (a crash before it can mail). lobot-status checks those every hour
+and mails them: the collector not answering on port 9095, no pods or nodes from kubectl for 5 minutes (with
+kubectl's error), or <code>current.json</code> not written for 5 minutes (see LOBOT-STATUS).</p>
 <p><strong>Deploying updates to the collector:</strong></p>
 <p><strong>Important:</strong> <code>parsers.py</code> lives inside <code>lobot_tui/data/</code> and is imported by the collector service. After pulling updates, always restart the collector to pick up any changes to shared code:</p>
 <pre><code>cd /opt/Lobot &amp;&amp; git pull
@@ -1277,7 +1288,7 @@ tools/lobot_collector/      lobot-collector service (shared data collection)
   collector.py              Async kubectl polling loops for pods, nodes, and Longhorn disk; maintains ClusterState; pub/sub queue
   server.py                 aiohttp HTTP server: GET /api/state, GET /api/events (SSE)
   writer.py                 Renders and writes current.json in the legacy format (atomic write)
-  notifier.py               Email notifications on startup/shutdown/error (30-min cooldown)
+  notifier.py               Start/stop mails: clean stop or crash, crash-loop guard, QSC theme
   requirements-collector.txt  Python dependencies (aiohttp)
 tools/lobot-collector.sh    Shell launcher for the service
 tools/lobot-collector.service  systemd unit file</code></pre>

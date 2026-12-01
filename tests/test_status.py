@@ -77,7 +77,9 @@ class FakeProbe:
         self.hubfd = kw.get("hubfd", (7, 13, 4096))
         self.dockerhub = kw.get("dockerhub")          # image -> (digest, pushed); None: every tag pushed 2 h ago
         self.cache = kw.get("cache", {})
-        self.metrics = kw.get("metrics", "fresh")     # "fresh": 10 minutes before the (fake) now
+        self.metrics = kw.get("metrics", "fresh")
+        self.collector = kw.get("collector", "fresh")    # dict, an exception, or "fresh"
+        self.collector_written = kw.get("collector_written", "fresh")     # "fresh": 10 minutes before the (fake) now
         self.proxy = kw.get("proxy", (150, 64000))
         self.hub = kw.get("hub", "5.2.1")
         self.tls = kw.get("tls", NOW + dt.timedelta(days=60))
@@ -123,6 +125,17 @@ class FakeProbe:
             raise ProbeError("DockerHub: 404")
         digest, pushed = self.dockerhub[image]
         return {"digest": digest, "last_updated": pushed}
+
+    def collector_state(self):
+        if isinstance(self.collector, Exception):
+            raise self.collector
+        if self.collector == "fresh":
+            t = (self.now() - dt.timedelta(seconds=5)).astimezone().replace(tzinfo=None).isoformat()
+            return {"last_pods_update": t, "last_nodes_update": t, "pods_error": None, "nodes_error": None}
+        return self.collector
+
+    def collector_file(self):
+        return self.now() - dt.timedelta(seconds=5) if self.collector_written == "fresh" else self.collector_written
 
     def metrics_latest(self):
         if self.metrics == "fresh":
@@ -500,3 +513,17 @@ def test_metrics_daemon_stopped():
     f = next(f for f in r.findings if f.key == "metrics:stale")
     assert f.sev == "warn" and "billing" in f.text
     assert "metrics:stale" not in keys(checks.run(FakeProbe(metrics=None)))     # not installed: nothing to say
+
+
+def test_collector_healthy_down_stale():
+    assert not [k for k in keys(checks.run(FakeProbe())) if k.startswith("collector:")]
+    r = checks.run(FakeProbe(collector=ProbeError("connection refused")))
+    assert "collector:down" in keys(r, "warn")
+    old = (NOW - dt.timedelta(minutes=20)).astimezone().replace(tzinfo=None).isoformat()
+    fresh = (NOW - dt.timedelta(seconds=5)).astimezone().replace(tzinfo=None).isoformat()
+    r = checks.run(FakeProbe(collector={"last_pods_update": old, "last_nodes_update": fresh,
+                                        "pods_error": "Unable to connect to the server", "nodes_error": None}))
+    f = next(f for f in r.findings if f.key == "collector:pods")
+    assert "20 min" in f.text and "Unable to connect" in f.text and "collector:nodes" not in keys(r)
+    r = checks.run(FakeProbe(collector_written=NOW - dt.timedelta(minutes=30)))
+    assert "collector:file" in keys(r, "warn")

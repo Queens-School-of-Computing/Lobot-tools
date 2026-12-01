@@ -146,6 +146,18 @@ too, so its report gives the whole picture.</p>
 </tr>
 <tr>
 <td></td>
+<td>lobot-collector (behind /hub/status, lobot-tui, lobot-metrics) isn't answering, has had no pods or nodes from kubectl for 5 minutes, or hasn't written <code>current.json</code> for 5 minutes. Its own mails only say when it starts and stops</td>
+<td>warning</td>
+<td>5–10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>lobot-metrics hasn't recorded a snapshot for 45 minutes (usage isn't being counted for billing)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
 <td>A check couldn't run (kubectl failed, etc.)</td>
 <td>warning</td>
 <td>60 min</td>
@@ -307,6 +319,16 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 <td><code>PROXY_FD</code>, <code>PROXY_RSS_KB</code></td>
 <td><code>20000</code>, <code>1500000</code></td>
 <td>as proxy-fd-watchdog</td>
+</tr>
+<tr>
+<td><code>COLLECTOR_STALE_MIN</code></td>
+<td><code>5</code></td>
+<td>lobot-collector's data older than this: warn</td>
+</tr>
+<tr>
+<td><code>METRICS_STALE_MIN</code></td>
+<td><code>45</code></td>
+<td>lobot-metrics' newest snapshot older than this: warn</td>
 </tr>
 <tr>
 <td><code>HUB_FD</code></td>

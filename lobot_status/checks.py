@@ -112,6 +112,7 @@ def run(probe: Probe | None = None) -> Result:
     if nodes is not None:
         groups.append(("images", lambda: check_images(r, now, nodes, probe)))
     groups.append(("certificates", lambda: check_certs(r, now, probe)))
+    groups.append(("lobot-collector", lambda: check_collector(r, now, probe)))
     groups.append(("lobot-metrics", lambda: check_metrics(r, now, probe)))
     for what, fn in groups:
         try:
@@ -468,6 +469,43 @@ def check_nightlies(r: Result, now, auto: dict, workers: list, probe: Probe) -> 
         elif age_h > C.NIGHTLY_NOTE_H:
             r.add(f"nightly:{img}:quiet", "Images & certs", "note",
                   f"No new {short} on DockerHub for {ago(now, pushed)} (the build skips nights with no changes)")
+
+
+def _local_ts(s: str | None) -> dt.datetime | None:
+    """lobot-collector's times: local, without a zone."""
+    if not s:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return d.astimezone(dt.timezone.utc) if d.tzinfo is None else d
+
+
+def check_collector(r: Result, now, probe: Probe) -> None:
+    """lobot-collector polls kubectl every 5 s for /hub/status, lobot-tui and lobot-metrics. It mails when it starts
+    and stops, but not when it's up and its data is stale (kubectl failing: it keeps writing the last good data, with a
+    fresh time), nor when it's down without a stop (a crash before it can mail): those are here."""
+    stale = C.COLLECTOR_STALE_MIN * 60
+    try:
+        st = probe.collector_state()
+    except ProbeError as ex:
+        r.add("collector:down", "Cluster", "warn", f"lobot-collector isn't answering ({ex}): /hub/status, lobot-tui "
+              f"and lobot-metrics get no new data. systemctl status lobot-collector", grace=10)
+        return
+    for what, key, err in (("pods", "last_pods_update", "pods_error"), ("nodes", "last_nodes_update", "nodes_error")):
+        last = _local_ts(st.get(key))
+        if last is None or (now - last).total_seconds() > stale:
+            why = st.get(err) or "no error given"
+            r.add(f"collector:{what}", "Cluster", "warn",
+                  f"lobot-collector hasn't got {what} from kubectl for {ago(now, last) if last else 'ever'}: "
+                  f"{str(why)[:200]} (/hub/status shows old data)", grace=5)
+    r.facts["collector_last"] = st.get("last_pods_update")
+    written = probe.collector_file()
+    if written and (now - written).total_seconds() > stale:
+        r.add("collector:file", "Cluster", "warn",
+              f"lobot-collector hasn't written {C.COLLECTOR_FILE} for {ago(now, written)}, though it's answering "
+              f"(/hub/status shows old data)", grace=5)
 
 
 def check_metrics(r: Result, now, probe: Probe) -> None:

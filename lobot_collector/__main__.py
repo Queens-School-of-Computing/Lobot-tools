@@ -7,7 +7,7 @@ import sys
 
 from .collector import ClusterCollector
 from .config import DEV_MODE, SERVICE_HOST, SERVICE_PORT
-from .notifier import send_shutdown_email, send_startup_email
+from .notifier import record_start, send_shutdown_email, send_startup_email
 from .server import run_server
 from .writer import write_current_json
 
@@ -22,6 +22,7 @@ def _setup_logging() -> None:
 
 async def main() -> None:
     logger = logging.getLogger("lobot_collector")
+    start_mail = record_start()     # first: a start that crashes below still counts towards a crash loop
     collector = ClusterCollector()
     shutdown_event = asyncio.Event()
 
@@ -37,7 +38,6 @@ async def main() -> None:
         logger.info("Dev mode — kubectl calls will be attempted (no mock data in service)")
 
     logger.info("Starting lobot-collector on %s:%d", SERVICE_HOST, SERVICE_PORT)
-    await send_startup_email()
 
     # Start kubectl polling
     await collector.start()
@@ -56,10 +56,14 @@ async def main() -> None:
 
     asyncio.ensure_future(_writer_loop())
 
+    # the start mail only now, in the background: SMTP being slow or down never holds the collector up
+    mail_task = asyncio.ensure_future(send_startup_email(start_mail))
+
     logger.info("lobot-collector running — Ctrl-C or SIGTERM to stop")
     await shutdown_event.wait()
 
     logger.info("Shutting down…")
+    mail_task.cancel()
     await send_shutdown_email("Signal received")
 
 
