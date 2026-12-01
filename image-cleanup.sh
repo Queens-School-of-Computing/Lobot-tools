@@ -31,6 +31,11 @@ send_email() {
     rm -f "$BODY_FILE"
     return 0
   fi
+  if [ -n "${LOBOT_MAIL_TO_FILE:-}" ]; then   # tests: the mail into a file, not sent
+    { echo "Subject: $SUBJECT"; echo; cat "$BODY_FILE"; } > "$LOBOT_MAIL_TO_FILE"
+    rm -f "$BODY_FILE"
+    return 0
+  fi
 
   python3 <<PYEOF
 import smtplib, socket
@@ -94,7 +99,7 @@ build_email_body() {
 
   # The QSC theme (lobot_status/qsc_mail.py, beside this script); if that fails, the plain body below
   if PYTHONPATH="$QSC_TOOLS_DIR" python3 -m lobot_status.qsc_mail log --title "$STATUS_LABEL" \
-       --status "$STATUS" --script image-cleanup.sh < "$LOG" 2>/dev/null; then
+       --status "$STATUS" --script image-cleanup.sh --run-by "$RUN_BY" < "$LOG" 2>/dev/null; then
     return 0
   fi
 
@@ -139,6 +144,7 @@ usage() {
   echo "  --dry-run  Report what would be removed without actually removing anything"
   echo "  --yes      Skip the confirmation prompt before removing images"
   echo "  --noemail  Skip email notification (useful for testing)"
+  echo "  --email    With --dry-run: mail the report too (a dry run doesn't mail by default)"
   echo ""
   echo "Examples:"
   echo "  $0 -i queensschoolofcomputingdocker/gpu-jupyter-latest:tag -e lobot-dev.cs.queensu.ca"
@@ -151,6 +157,7 @@ EXCLUDE_NODES=""
 TARGET_NODE=""
 DRY_RUN=false
 AUTO_YES=false
+EMAIL_DRYRUN=false
 KEEP_IMAGES=()
 
 ARGS=()
@@ -159,6 +166,7 @@ for arg in "$@"; do
     --dry-run)  DRY_RUN=true ;;
     --yes)      AUTO_YES=true ;;
     --noemail)  EMAIL_ENABLED=false ;;
+    --email)    EMAIL_DRYRUN=true ;;
     *) ARGS+=("$arg") ;;
   esac
 done
@@ -201,6 +209,33 @@ fi
 
 exec > >(tee -a $LOG_FILE) 2>&1
 SCRIPT_START=$(date +%s)
+
+# Who ran it: lobot-tui passes LOBOT_RUN_BY ("aaron (web)"); else the sudo user
+RUN_BY="${LOBOT_RUN_BY:-${SUDO_USER:-${USER:-unknown}}}"
+# What the subject names: the tag kept, or "keeping 4 tags" (not just gpu-jupyter-latest)
+if [ ${#KEEP_IMAGES[@]} -eq 1 ]; then IMAGES_LABEL="keeping ${KEEP_IMAGES[0]##*:}"
+else IMAGES_LABEL="keeping ${#KEEP_IMAGES[@]} tags"; fi
+MAILED=false
+STOP_REASON=""
+DS_MADE=false
+
+# However it ends: the DaemonSet goes (if this run made one: see teardown_ds), and a run that ends in an error
+# before its mail (an early check failing, Ctrl-C, a dropped ssh session) still mails "stopped early" and why.
+on_exit() {
+  local rc=$?
+  [ "$DS_MADE" = "true" ] && teardown_ds
+  if [ "$MAILED" != "true" ] && [ $rc -ne 0 ]; then
+    MAILED=true
+    local why="${STOP_REASON:-$(grep -o 'ERROR: .*' "$LOG_FILE" 2>/dev/null | tail -1)}"
+    [ "$DS_MADE" = "true" ] && echo " (the image-cleanup DaemonSet and its ConfigMap were removed)"
+    sleep 1
+    local BODY=$(mktemp)
+    build_email_body "$LOG_FILE" "failure" > "$BODY"
+    send_email "❌ image-cleanup.sh stopped early | $IMAGES_LABEL | ${why:-exit $rc}" "$BODY"
+  fi
+}
+trap on_exit EXIT
+trap 'STOP_REASON="interrupted"; echo ""; echo "Interrupted"; exit 130' INT TERM HUP
 NODE_TIMING=""
 
 # ==========================================
@@ -224,6 +259,7 @@ echo " Image Cleanup - DRY RUN (no changes will be made)"
 else
 echo " Image Cleanup - Full Run"
 fi
+echo " Run by:    $RUN_BY"
 echo " $(date)"
 echo "=========================================="
 for FULL_IMG in $KEEP_IMAGES_FULL; do
@@ -477,9 +513,12 @@ if [ "$DRY_RUN" = "true" ]; then
   # Flush log before emailing
   sleep 2
 
-  BODY_TMPFILE=$(mktemp)
-  build_email_body "$LOG_FILE" "success" > "$BODY_TMPFILE"
-  send_email "🔍 [DRY RUN] image-cleanup.sh | $IMAGE_SHORT | $TOTAL_NODES node(s) checked" "$BODY_TMPFILE"
+  MAILED=true
+  if [ "$EMAIL_DRYRUN" = "true" ]; then     # a dry run mails only with --email
+    BODY_TMPFILE=$(mktemp)
+    build_email_body "$LOG_FILE" "success" > "$BODY_TMPFILE"
+    send_email "🔍 [DRY RUN] image-cleanup.sh | $IMAGES_LABEL | $TOTAL_NODES node(s) checked" "$BODY_TMPFILE"
+  fi
 
   exit 0
 fi
@@ -493,6 +532,7 @@ if [ "$AUTO_YES" != "true" ]; then
   read -r CONFIRM
   if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     echo " Aborted."
+    MAILED=true    # nothing done: no mail
     exit 0
   fi
 fi
@@ -512,8 +552,7 @@ teardown_ds() {
   kubectl delete daemonset image-cleanup -n "$NAMESPACE" --ignore-not-found=true > /dev/null 2>&1
   kubectl delete configmap image-cleanup-inuse -n kube-system --ignore-not-found=true > /dev/null 2>&1
 }
-trap teardown_ds EXIT
-trap 'echo ""; echo "Interrupted: removing the image-cleanup DaemonSet"; exit 130' INT TERM HUP
+DS_MADE=true     # from here on_exit (set above) removes it, however the run ends
 # The pods also refuse to clean when started long after this run (a leftover restarted, a node rebooted).
 CREATED_EPOCH=$(date +%s)
 STALE_AFTER=7200
@@ -927,12 +966,14 @@ if [ $((FAILED + TIMEOUT_COUNT)) -gt 0 ]; then
   echo " ⚠️  Some nodes had issues - review logs above"
   BODY_TMPFILE=$(mktemp)
   build_email_body "$LOG_FILE" "failure" > "$BODY_TMPFILE"
-  send_email "❌ image-cleanup.sh FAILED | $IMAGE_SHORT | ${FAILED} failed, ${TIMEOUT_COUNT} timed out" "$BODY_TMPFILE"
+  MAILED=true
+  send_email "❌ image-cleanup.sh FAILED | $IMAGES_LABEL | ${FAILED} failed, ${TIMEOUT_COUNT} timed out" "$BODY_TMPFILE"
 else
   echo " 🎉 All nodes cleaned up successfully!"
   BODY_TMPFILE=$(mktemp)
   build_email_body "$LOG_FILE" "success" > "$BODY_TMPFILE"
-  send_email "✅ image-cleanup.sh complete | $IMAGE_SHORT | ${SUCCESS} node(s) cleaned" "$BODY_TMPFILE"
+  MAILED=true
+  send_email "✅ image-cleanup.sh complete | $IMAGES_LABEL | ${SUCCESS} node(s) cleaned" "$BODY_TMPFILE"
 fi
 
 exit $( [ $((FAILED + TIMEOUT_COUNT)) -gt 0 ] && echo 1 || echo 0 )

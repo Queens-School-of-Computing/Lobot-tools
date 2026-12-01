@@ -190,6 +190,8 @@ class BackgroundJobManager:
                 job._proc = await asyncio.create_subprocess_exec(
                     *job.argv,
                     cwd=job.cwd,
+                    # who started it, for the scripts' mails ("Run by"): as the audit log has it
+                    env={**os.environ, "LOBOT_RUN_BY": command_log.WHO},
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=out,
                     stderr=asyncio.subprocess.STDOUT,

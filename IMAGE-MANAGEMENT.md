@@ -56,7 +56,8 @@ saturating the network and causing pod scheduling delays.
 | `--latest` | Resolve the most recently pushed tag from Docker Hub for each `-i` image | — |
 | `--dry-run` | Check image presence per node; report what would be pulled without pulling | — |
 | `--yes` | Skip the confirmation prompt before pulling | — |
-| `--noemail` | Skip email notification (useful for dry-run testing) | — |
+| `--noemail` | Skip email notification | — |
+| `--email` | With `--dry-run`: mail the report (a dry run doesn't mail by default) | — |
 
 > `-n` and `-e` are mutually exclusive.
 
@@ -169,7 +170,7 @@ When `--dry-run` is passed, no pods are launched for actual pulling. Instead:
    - `📥 not present — would pull: <image-ref>  X.X GB compressed (~Y–Z GB on disk est.)`
 4. Image size estimates (compressed from Docker Hub + estimated uncompressed range) are
    shown at the top of the dry-run section and annotated on each missing image
-5. A summary is printed and a dry-run email notification is sent
+5. A summary is printed (and mailed, with `--email`)
 6. Log file is written to `logs/pull-dryrun-YYYYMMDD-HHMMSS.log`
 
 Useful for checking which nodes still need an image and whether there is sufficient
@@ -243,13 +244,25 @@ Queen's blue header, a banner (green for success, red for failure, gold for a
 dry run), then the run's log with its lines coloured by their marks (❌ red,
 ⚠️ amber, ✅ green, `===` headings blue). It's made by `lobot_status/qsc_mail.py`
 beside the script; if that fails, the script's own plain body is sent instead,
-so a mail always goes out. Email is sent on every run — live, failed, and
-dry-run. (Same for `image-cleanup.sh` and `auto-pull-images.sh`.)
+so a mail always goes out. (Same for `image-cleanup.sh` and `auto-pull-images.sh`.)
 
-Subject line format:
-- `✅ image-pull.sh complete | gpu-jupyter-latest | N node(s) pulled`
-- `❌ image-pull.sh FAILED | gpu-jupyter-latest | N node(s) failed`
-- `🔍 [DRY RUN] image-pull.sh | gpu-jupyter-latest | N node(s) checked`
+**When it mails** (since 2026-12-01; the same for `image-cleanup.sh`):
+- every live run, succeeded or failed;
+- a run that **stops early** (an early check failing, such as kubectl not reaching the cluster or the tag not on
+  DockerHub, or Ctrl-C or a dropped ssh session halfway). It says why, and lists the pull pods it had already
+  started, which may still be pulling. Before, those runs mailed nothing;
+- a **dry run only with `--email`**. A dry run repeats what you just watched, and the workflow below does one before
+  every pull.
+
+The mail opens with the run's **Result** (the SUMMARY section: succeeded, failed, retried, node timings), then the
+full log. It says **who ran it**: lobot-tui passes who started the job (`LOBOT_RUN_BY`, as its audit log has it,
+such as `aaron (web)`), and the log's header says it too. Otherwise it's the sudo user.
+
+Subject line format: the tag, or how many images and their tags (not just `gpu-jupyter-latest`):
+- `✅ image-pull.sh complete | 13.2.1cudnn-…-20260424-nightly | N node(s) pulled`
+- `❌ image-pull.sh FAILED | 2 images: <tag>, <tag> | N node(s) failed`
+- `❌ image-pull.sh stopped early | <tag> | ERROR: kubectl cannot reach the cluster!` (or `interrupted`)
+- `🔍 [DRY RUN] image-pull.sh | <tag> | N node(s) checked` (with `--email`)
 
 > **Note:** `curl` SMTP does not work on this system. Python `smtplib` is used
 > exclusively. Python 3 must be available on the control plane.
@@ -345,7 +358,8 @@ pods (e.g. long-running user sessions that haven't restarted yet).
 | `-n` | Target a single specific node only | — |
 | `--dry-run` | Report what would be removed per node without removing anything | — |
 | `--yes` | Skip the confirmation prompt before removing images | — |
-| `--noemail` | Skip email notification (useful for dry-run testing) | — |
+| `--noemail` | Skip email notification | — |
+| `--email` | With `--dry-run`: mail the report (a dry run doesn't mail by default) | — |
 
 > `-n` and `-e` are mutually exclusive.
 
@@ -481,7 +495,7 @@ Instead:
    - `✅ Would keep:   <image-ref>` — matches the `-i` keep image
    - `⚠️  Would skip:   <image-ref>` — in use by a running pod
    - `🗑️  Would remove: <image-ref>` — old tag, would be deleted in a live run
-4. A summary is printed and a dry-run email notification is sent
+4. A summary is printed (and mailed, with `--email`)
 5. Log file is written to `logs/cleanup-dryrun-YYYYMMDD-HHMMSS.log`
 
 Recommended before every cleanup run, particularly on clusters with active user
@@ -547,9 +561,12 @@ The email configuration block is identical to the one in `image-pull.sh` — see
 above for the full variable reference. The subject line format for
 `image-cleanup.sh`:
 
-- `✅ image-cleanup.sh complete | gpu-jupyter-latest | N node(s) cleaned`
-- `❌ image-cleanup.sh FAILED | gpu-jupyter-latest | N failed, N timed out`
-- `🔍 [DRY RUN] image-cleanup.sh | gpu-jupyter-latest | N node(s) checked`
+- `✅ image-cleanup.sh complete | keeping <tag> | N node(s) cleaned` (or `keeping N tags`)
+- `❌ image-cleanup.sh FAILED | keeping <tag> | N failed, N timed out`
+- `❌ image-cleanup.sh stopped early | keeping <tag> | <why>` (or `interrupted`; the DaemonSet is removed either way)
+- `🔍 [DRY RUN] image-cleanup.sh | keeping <tag> | N node(s) checked` (with `--email`)
+
+When it mails, who ran it and the result first: as for `image-pull.sh` above.
 
 ---
 

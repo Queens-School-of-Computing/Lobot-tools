@@ -30,6 +30,11 @@ send_email() {
     rm -f "$BODY_FILE"
     return 0
   fi
+  if [ -n "${LOBOT_MAIL_TO_FILE:-}" ]; then   # tests: the mail into a file, not sent
+    { echo "Subject: $SUBJECT"; echo; cat "$BODY_FILE"; } > "$LOBOT_MAIL_TO_FILE"
+    rm -f "$BODY_FILE"
+    return 0
+  fi
 
   python3 <<PYEOF
 import smtplib, socket
@@ -93,7 +98,7 @@ build_email_body() {
 
   # The QSC theme (lobot_status/qsc_mail.py, beside this script); if that fails, the plain body below
   if PYTHONPATH="$QSC_TOOLS_DIR" python3 -m lobot_status.qsc_mail log --title "$STATUS_LABEL" \
-       --status "$STATUS" --script image-pull.sh < "$LOG" 2>/dev/null; then
+       --status "$STATUS" --script image-pull.sh --run-by "$RUN_BY" < "$LOG" 2>/dev/null; then
     return 0
   fi
 
@@ -133,6 +138,8 @@ BODYEOF
 finalize_and_email() {
   local SUBJECT="$1"
   local STATUS="$2"
+  local SEND="${3:-send}"      # "nomail": write the log only (a dry run without --email)
+  MAILED=true
 
   # Restore original stdout (works in both tty and non-tty/cron contexts)
   exec >&3 2>&1
@@ -143,11 +150,22 @@ finalize_and_email() {
     | grep -v "fetching\|waiting\|already exists\|elapsed\|saved\|application/vnd" \
     > "$LOG_FILE"
 
-  BODY_TMPFILE=$(mktemp)
-  build_email_body "$LOG_FILE" "$STATUS" > "$BODY_TMPFILE"
-  send_email "$SUBJECT" "$BODY_TMPFILE"
+  if [ "$SEND" != "nomail" ]; then
+    BODY_TMPFILE=$(mktemp)
+    build_email_body "$LOG_FILE" "$STATUS" > "$BODY_TMPFILE"
+    send_email "$SUBJECT" "$BODY_TMPFILE"
+  fi
 
   rm -f "$RAW_TMPFILE"
+}
+
+# "13.2.1cudnn-…-nightly", or "3 images: a, b, c": what the subject names (not just gpu-jupyter-latest)
+images_label() {
+  if [ $# -eq 1 ]; then echo "${1##*:}"; return; fi
+  local tags=() i
+  for i in "$@"; do tags+=("${i##*:}"); done
+  local IFS=", "
+  echo "$# images: ${tags[*]}"
 }
 
 # ==========================================
@@ -165,6 +183,7 @@ usage() {
   echo "  --dry-run  Report what would be pulled without actually pulling"
   echo "  --yes      Skip the confirmation prompt before pulling"
   echo "  --noemail  Skip email notification (useful for testing)"
+  echo "  --email    With --dry-run: mail the report too (a dry run doesn't mail by default)"
   echo ""
   echo "Examples:"
   echo "  $0 -i queensschoolofcomputingdocker/gpu-jupyter-latest --latest -b 3"
@@ -180,6 +199,7 @@ TARGET_NODE=""
 DRY_RUN=false
 LATEST_MODE=false
 AUTO_YES=false
+EMAIL_DRYRUN=false
 PULL_IMAGES=()
 
 ARGS=()
@@ -189,6 +209,7 @@ for arg in "$@"; do
     --latest)   LATEST_MODE=true ;;
     --yes)      AUTO_YES=true ;;
     --noemail)  EMAIL_ENABLED=false ;;
+    --email)    EMAIL_DRYRUN=true ;;
     *) ARGS+=("$arg") ;;
   esac
 done
@@ -225,6 +246,30 @@ fi
 RAW_TMPFILE=$(mktemp)
 exec 3>&1
 exec > >(tee "$RAW_TMPFILE") 2>&1
+
+# Who ran it: lobot-tui passes LOBOT_RUN_BY ("aaron (web)"); else the sudo user
+RUN_BY="${LOBOT_RUN_BY:-${SUDO_USER:-${USER:-unknown}}}"
+IMAGES_LABEL=$(images_label "${PULL_IMAGES[@]}")
+MAILED=false
+STOP_REASON=""
+LAUNCHED_PODS=""
+
+# A run that ends in an error before its mail (an early check failing, Ctrl-C, a dropped ssh session) still
+# mails: "stopped early", why, and the pull pods it had already started.
+on_exit() {
+  local rc=$?
+  if [ "$MAILED" != "true" ] && [ $rc -ne 0 ]; then
+    local why="${STOP_REASON:-$(sed 's/\x1B\[[0-9;]*[mGKHF]//g' "$RAW_TMPFILE" 2>/dev/null | grep -o 'ERROR: .*' | tail -1)}"
+    if [ -n "$LAUNCHED_PODS" ]; then
+      echo ""
+      echo " ⚠️  Pull pods it had started (they may still be pulling):$LAUNCHED_PODS"
+      echo "    Remove any still there: kubectl delete pod -n kube-system$LAUNCHED_PODS"
+    fi
+    finalize_and_email "❌ image-pull.sh stopped early | $IMAGES_LABEL | ${why:-exit $rc}" "failure"
+  fi
+}
+trap on_exit EXIT
+trap 'STOP_REASON="interrupted"; exit 130' INT TERM HUP
 SCRIPT_START=$(date +%s)
 NODE_TIMING=""
 
@@ -330,6 +375,7 @@ if [ "$LATEST_MODE" = "true" ]; then
 fi
 
 IMAGE_SHORT=$(basename $(echo ${PULL_IMAGES[0]} | cut -d: -f1))
+IMAGES_LABEL=$(images_label "${PULL_IMAGES[@]}")   # again: --latest has resolved the tags
 
 CTR_IMAGES=()
 for IMG in "${PULL_IMAGES[@]}"; do
@@ -353,6 +399,7 @@ if [ "$LATEST_MODE" != "true" ]; then
 fi
 
 echo "=========================================="
+echo " Run by:     $RUN_BY"
 if [ "$DRY_RUN" = "true" ]; then
 echo " Image Pull - DRY RUN (no changes will be made)"
 else
@@ -586,7 +633,8 @@ if [ "$DRY_RUN" = "true" ]; then
   echo " ⏱️  Total elapsed:  $(format_elapsed $TOTAL_ELAPSED)"
   echo "=========================================="
 
-  finalize_and_email "🔍 [DRY RUN] image-pull.sh | $IMAGE_SHORT | $TOTAL_NODES node(s) checked" "success"
+  finalize_and_email "🔍 [DRY RUN] image-pull.sh | $IMAGES_LABEL | $TOTAL_NODES node(s) checked" "success" \
+    "$( [ "$EMAIL_DRYRUN" = "true" ] && echo send || echo nomail )"
   exit 0
 fi
 
@@ -707,6 +755,7 @@ if [ "$AUTO_YES" != "true" ]; then
   read -r CONFIRM
   if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     echo " Aborted."
+    MAILED=true    # nothing done: no mail
     exit 0
   fi
 fi
@@ -736,6 +785,7 @@ while [ $i -lt $TOTAL ]; do
     NODE=${NODE_ARRAY[$j]}
     echo "  🚀 Starting pull on $NODE..."
     POD=$(pull_on_node $NODE)
+    LAUNCHED_PODS="$LAUNCHED_PODS $POD"
     BATCH_PODS[$NODE]=$POD
     echo "  📦 Pod $POD launched on $NODE"
   done
@@ -793,6 +843,7 @@ while [ -n "$STILL_FAILED" ] && [ $RETRY_ATTEMPT -lt $MAX_RETRIES ]; do
     echo "------------------------------------------"
     echo "  🔄 Retrying $NODE..."
     POD=$(pull_on_node $NODE)
+    LAUNCHED_PODS="$LAUNCHED_PODS $POD"
     NODE_START=$(date +%s)
     stream_and_wait $POD $NODE
     RESULT=$?
@@ -860,10 +911,10 @@ fi
 
 if [ $RETRY_FAILED -gt 0 ]; then
   echo " ⚠️  Some nodes failed even after retry - review logs above"
-  finalize_and_email "❌ image-pull.sh FAILED | $IMAGE_SHORT | ${RETRY_FAILED} node(s) failed" "failure"
+  finalize_and_email "❌ image-pull.sh FAILED | $IMAGES_LABEL | ${RETRY_FAILED} node(s) failed" "failure"
 else
   echo " 🎉 All nodes pulled successfully!"
-  finalize_and_email "✅ image-pull.sh complete | $IMAGE_SHORT | ${TOTAL} node(s) pulled" "success"
+  finalize_and_email "✅ image-pull.sh complete | $IMAGES_LABEL | ${TOTAL} node(s) pulled" "success"
 fi
 
 exit $( [ $RETRY_FAILED -gt 0 ] && echo 1 || echo 0 )

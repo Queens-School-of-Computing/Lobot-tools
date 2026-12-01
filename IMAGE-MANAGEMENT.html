@@ -77,7 +77,12 @@
 </tr>
 <tr>
 <td><code>--noemail</code></td>
-<td>Skip email notification (useful for dry-run testing)</td>
+<td>Skip email notification</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>--email</code></td>
+<td>With <code>--dry-run</code>: mail the report (a dry run doesn't mail by default)</td>
 <td>—</td>
 </tr>
 </tbody>
@@ -163,7 +168,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 </ul>
 </li>
 <li>Image size estimates (compressed from Docker Hub + estimated uncompressed range) are shown at the top of the dry-run section and annotated on each missing image</li>
-<li>A summary is printed and a dry-run email notification is sent</li>
+<li>A summary is printed (and mailed, with <code>--email</code>)</li>
 <li>Log file is named <code>pull-dryrun-YYYYMMDD-HHMMSS.log</code></li>
 </ol>
 <p>Useful for checking which nodes still need an image and whether there is sufficient disk space before committing to the full pull.</p>
@@ -276,13 +281,22 @@ TO_EMAIL="aaron.visser+lobot@queensu.ca,whb1+lobot@queensu.ca"</code></pre>
 </tr>
 </tbody>
 </table>
-<p>Email is sent via Python 3 <code>smtplib</code> on the control plane. The body is in the QSC report theme, the same look as lobot-status and socdocs' reports: the Queen's blue header, a banner (green for success, red for failure, gold for a dry run), then the run's log with its lines coloured by their marks (❌ red, ⚠️ amber, ✅ green, <code>===</code> headings blue). It's made by <code>lobot_status/qsc_mail.py</code> beside the script; if that fails, the script's own plain body is sent instead, so a mail always goes out. Email is sent on every run — live, failed, and dry-run. (Same for <code>image-cleanup.sh</code> and <code>auto-pull-images.sh</code>.)</p>
-<p>Subject line format:</p>
-<ul>
-<li><code>✅ image-pull.sh complete | gpu-jupyter-latest | N node(s) pulled</code></li>
-<li><code>❌ image-pull.sh FAILED | gpu-jupyter-latest | N node(s) failed</code></li>
-<li><code>🔍 [DRY RUN] image-pull.sh | gpu-jupyter-latest | N node(s) checked</code></li>
-</ul>
+<p>Email is sent via Python 3 <code>smtplib</code> on the control plane. The body is in the QSC report theme, the same look as lobot-status and socdocs' reports: the Queen's blue header, a banner (green for success, red for failure, gold for a dry run), then the run's log with its lines coloured by their marks (❌ red, ⚠️ amber, ✅ green, <code>===</code> headings blue). It's made by <code>lobot_status/qsc_mail.py</code> beside the script; if that fails, the script's own plain body is sent instead, so a mail always goes out. (Same for <code>image-cleanup.sh</code> and <code>auto-pull-images.sh</code>.)</p>
+<p><strong>When it mails</strong> (since 2026-12-01; the same for <code>image-cleanup.sh</code>):
+- every live run, succeeded or failed;
+- a run that <strong>stops early</strong> (an early check failing, such as kubectl not reaching the cluster or the tag not on
+  DockerHub, or Ctrl-C or a dropped ssh session halfway). It says why, and lists the pull pods it had already
+  started, which may still be pulling. Before, those runs mailed nothing;
+- a <strong>dry run only with <code>--email</code></strong>. A dry run repeats what you just watched, and the workflow below does one before
+  every pull.</p>
+<p>The mail opens with the run's <strong>Result</strong> (the SUMMARY section: succeeded, failed, retried, node timings), then the
+full log. It says <strong>who ran it</strong>: lobot-tui passes who started the job (<code>LOBOT_RUN_BY</code>, as its audit log has it,
+such as <code>aaron (web)</code>), and the log's header says it too. Otherwise it's the sudo user.</p>
+<p>Subject line format: the tag, or how many images and their tags (not just <code>gpu-jupyter-latest</code>):
+- <code>✅ image-pull.sh complete | 13.2.1cudnn-…-20260424-nightly | N node(s) pulled</code>
+- <code>❌ image-pull.sh FAILED | 2 images: &lt;tag&gt;, &lt;tag&gt; | N node(s) failed</code>
+- <code>❌ image-pull.sh stopped early | &lt;tag&gt; | ERROR: kubectl cannot reach the cluster!</code> (or <code>interrupted</code>)
+- <code>🔍 [DRY RUN] image-pull.sh | &lt;tag&gt; | N node(s) checked</code> (with <code>--email</code>)</p>
 <p><strong>Note:</strong> <code>curl</code> SMTP does not work on this system. Python <code>smtplib</code> is used exclusively. Python 3 must be available on the control plane.</p>
 <h3>Typical Workflow Before a Helm Upgrade</h3>
 <pre><code># 0. Dry-run to preview what will happen (recommended before every run)
@@ -366,7 +380,12 @@ helm upgrade ...
 </tr>
 <tr>
 <td><code>--noemail</code></td>
-<td>Skip email notification (useful for dry-run testing)</td>
+<td>Skip email notification</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>--email</code></td>
+<td>With <code>--dry-run</code>: mail the report (a dry run doesn't mail by default)</td>
 <td>—</td>
 </tr>
 </tbody>
@@ -458,7 +477,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 <li><code>🗑️  Would remove: &lt;image-ref&gt;</code> — old tag, would be deleted in a live run</li>
 </ul>
 </li>
-<li>A summary is printed and a dry-run email notification is sent</li>
+<li>A summary is printed (and mailed, with <code>--email</code>)</li>
 <li>Log file is named <code>cleanup-dryrun-YYYYMMDD-HHMMSS.log</code></li>
 </ol>
 <p>Recommended before every cleanup run, particularly on clusters with active user sessions, to confirm which images are protected by in-use detection.</p>
@@ -486,10 +505,12 @@ sha256:d96404f136cf...            → digest reference</code></pre>
 <h3>Email Notifications</h3>
 <p>The email configuration block is identical to the one in <code>image-pull.sh</code> — see above for the full variable reference. The subject line format for <code>image-cleanup.sh</code>:</p>
 <ul>
-<li><code>✅ image-cleanup.sh complete | gpu-jupyter-latest | N node(s) cleaned</code></li>
-<li><code>❌ image-cleanup.sh FAILED | gpu-jupyter-latest | N failed, N timed out</code></li>
-<li><code>🔍 [DRY RUN] image-cleanup.sh | gpu-jupyter-latest | N node(s) checked</code></li>
+<li><code>✅ image-cleanup.sh complete | keeping &lt;tag&gt; | N node(s) cleaned</code> (or <code>keeping N tags</code>)</li>
+<li><code>❌ image-cleanup.sh FAILED | keeping &lt;tag&gt; | N failed, N timed out</code></li>
+<li><code>❌ image-cleanup.sh stopped early | keeping &lt;tag&gt; | &lt;why&gt;</code> (or <code>interrupted</code>; the DaemonSet is removed either way)</li>
+<li><code>🔍 [DRY RUN] image-cleanup.sh | keeping &lt;tag&gt; | N node(s) checked</code> (with <code>--email</code>)</li>
 </ul>
+<p>When it mails, who ran it and the result first: as for <code>image-pull.sh</code> above.</p>
 <hr />
 <h2>auto-pull-images.sh</h2>
 <h3>Purpose</h3>

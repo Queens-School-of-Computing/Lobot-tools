@@ -392,3 +392,14 @@ async def test_web_mode_refuses_terminal_handoff(sandbox, monkeypatch):
 def test_audit_names_the_web_user(monkeypatch):
     monkeypatch.setattr(command_log, "WEB_USER", "jsmith")
     assert command_log._who() == "jsmith (web)"
+
+
+async def test_jobs_are_told_who_started_them(sandbox):
+    """The image scripts' mails say "Run by": lobot-tui passes its WHO (as the audit log has it) as LOBOT_RUN_BY."""
+    from lobot_tui.data import command_log
+    app = app_mod.LobotApp()
+    async with app.run_test(size=(220, 60)) as pilot:
+        await pilot.pause()
+        job = app.job_manager.start(app, "who", ["sh", "-c", "echo \"by=$LOBOT_RUN_BY\""], None)
+        await pilot.pause(1.0)
+        assert f"by={command_log.WHO}" in job.output_lines
