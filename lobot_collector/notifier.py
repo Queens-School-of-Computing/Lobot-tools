@@ -180,11 +180,13 @@ async def send_startup_email(mail: tuple | None) -> None:
     one is due. Run it as a task once polling has begun: it never holds the collector up. (record_start() itself
     runs first thing, so a start that crashes before this is still counted.)"""
     if mail:
-        await _send(*mail)
+        subject, colour, lines = mail          # (record_start's order; _send takes lines before colour)
+        await _send(subject, lines, colour)
     await asyncio.sleep(START_WINDOW)
     steady = record_steady()
     if steady:
-        await _send(*steady)
+        subject, colour, lines = steady
+        await _send(subject, lines, colour)
 
 
 async def send_shutdown_email(reason: str = "Normal shutdown") -> None:

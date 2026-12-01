@@ -87,3 +87,42 @@ def test_startup_mail_runs_in_the_background(monkeypatch):
         await task
     asyncio.run(go())
     assert order == ["polling", "mail started"]
+
+
+def test_the_real_start_mail_goes_out(monkeypatch):
+    """The whole path, record_start() to SMTP: the start mail once failed with "unhashable type: 'list'" (its parts
+    passed in the wrong order), which a stubbed _send didn't catch (found on lobot, 2026-12-01)."""
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def send_message(self, msg, to_addrs=None):
+            sent.append(msg)
+
+    monkeypatch.setattr(N.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(N, "EMAIL_ENABLED", True)
+    errors = []
+
+    def run_mail(mail):           # the all-clear's wait (START_WINDOW) cut to nothing, only while sending
+        monkeypatch.setattr(N, "START_WINDOW", 0)
+        asyncio.run(N.send_startup_email(mail))
+        monkeypatch.setattr(N, "START_WINDOW", 600)
+
+    monkeypatch.setattr(N.logger, "error", lambda *a: errors.append(a))
+    run_mail(N.record_start(now=100))
+    assert not errors and len(sent) == 1
+    assert sent[0]["Subject"] == "Lobot Collector: Started"
+    assert "First start" in sent[0].get_body(("plain",)).get_content()
+    N.record_start(now=110)
+    loop = N.record_start(now=120)                              # a crash loop: its mail, then the all-clear
+    sent.clear()
+    run_mail(loop)
+    assert [m["Subject"] for m in sent] == ["Lobot Collector: Restarting repeatedly",
+                                            "Lobot Collector: Running steadily again"]
+    asyncio.run(N.send_shutdown_email("Signal received"))
+    assert sent[-1]["Subject"] == "Lobot Collector: Stopped" and not errors
