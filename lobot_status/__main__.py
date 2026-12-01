@@ -38,8 +38,13 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = None
     if not look_only:
-        C.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        lock = open(C.STATE_DIR / "run.lock", "w")
+        try:
+            C.STATE_DIR.mkdir(parents=True, exist_ok=True)
+            lock = open(C.STATE_DIR / "run.lock", "w")
+        except PermissionError:
+            print(f"lobot-status: can't write {C.STATE_DIR}. The service has systemd make it; for a run by hand first:\n"
+                  f"  sudo install -d -o $USER -g $USER -m 0755 {C.STATE_DIR}", file=sys.stderr)
+            return 1
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

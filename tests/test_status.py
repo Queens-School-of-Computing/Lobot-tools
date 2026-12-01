@@ -402,3 +402,12 @@ def test_publish_passes_options_to_report_put_not_ssh(monkeypatch, tmp_path):
     assert qsc_theme.publish("--partial [ATTN] lobot status", "<!doctype html>", "reports@socdocs", str(key)) == ""
     argv = seen["argv"]
     assert argv[argv.index("reports@socdocs") - 1] == "--" and argv[-1] == "--partial [ATTN] lobot status"
+
+
+def test_main_without_its_folder_says_how_to_make_it(tmp_path, monkeypatch, capsys):
+    from lobot_status import __main__ as M
+    locked = tmp_path / "ro"
+    locked.mkdir(mode=0o555)
+    monkeypatch.setattr(C, "STATE_DIR", locked / "lobot-status")
+    assert M.main(["--hourly"]) == 1
+    assert "sudo install -d" in capsys.readouterr().err
