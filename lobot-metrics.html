@@ -239,6 +239,23 @@ aren't listed.</p>
 # Billing group heatmap AND the all-labs aggregate
 ./lobot-metrics.sh send-digest --month 2026-05 --group bamlab --all-heatmap</code></pre>
 <p>The digest is an HTML email with compute and storage tables for all three groupings (billing group, lab, user) and GitHub-style utilization heatmaps. By default the heatmaps cover all labs combined. Use <code>--lab</code> or <code>--group</code> to scope the heatmap to a specific lab or billing group — useful when sending targeted digests to a professor or department. Add <code>--all-heatmap</code> to include the all-labs section alongside the filtered one. The email is sent from <code>&lt;hostname&gt;@cs.queensu.ca</code> to the address configured in <code>config.py</code> (<code>TO_EMAIL</code>). It's in the QSC report theme (the same look as lobot-status and socdocs' reports), with a plain-text part holding the same tables. If it can't be sent, <code>send-digest</code> exits 1, so the timer's run shows as failed (<code>systemctl status lobot-metrics-digest</code>) instead of looking fine while nothing arrived. lobot-status warns if the daemon stops recording (no snapshot for 45 minutes).</p>
+<p><strong>On socdocs too.</strong> The standard digest (no <code>--lab</code>/<code>--group</code>) is also put on socdocs' Reports page, as "Lobot
+monthly usage" (<code>report-put metrics</code>): https://newsocdocs.cs.queensu.ca/inventory/reports/view.php?r=metrics&amp;d=now,
+linked from the GPU cluster page. It's marked late only after 35 days. <code>--publish-only</code> puts a month up without
+mailing it, and <code>--no-publish</code> mails without putting it up. If either the mail or socdocs fails, the other is still
+tried and the run exits 1. Settings: <code>LOBOT_METRICS_PUBLISH</code> (default <code>reports@newsocdocs.cs.queensu.ca</code>; <code>none</code>:
+don't), <code>LOBOT_METRICS_PUBLISH_KEY</code> (default croot's <code>~/.ssh/socdocs-reports-metrics</code>).</p>
+<p>It needs its own key. A key on socdocs can only send one report, and croot's <code>~/.ssh/socdocs-reports</code> is
+lobot-status's. As croot on lobot:</p>
+<pre><code class="language-sh">ssh-keygen -t ed25519 -N '' -C 'lobot-metrics@lobot: report to socdocs' -f ~/.ssh/socdocs-reports-metrics
+cat ~/.ssh/socdocs-reports-metrics.pub
+</code></pre>
+<p>Then on socdocs, as root, add one line:</p>
+<pre><code class="language-sh">echo 'from=&quot;130.15.6.201&quot;,restrict,command=&quot;/usr/local/sbin/report-put metrics&quot; ssh-ed25519 AAAA… lobot-metrics@lobot: report to socdocs' &gt;&gt; /var/lib/reports/.ssh/authorized_keys
+</code></pre>
+<p>Check it from lobot (it answers <code>ok metrics partial</code>, a placeholder the first real digest replaces):</p>
+<pre><code class="language-sh">printf '&lt;!doctype html&gt;&lt;p&gt;key test&lt;/p&gt;\n' | ssh -i ~/.ssh/socdocs-reports-metrics -o BatchMode=yes -o IdentitiesOnly=yes -- reports@newsocdocs.cs.queensu.ca '--partial key test'
+</code></pre>
 <hr />
 
 <h2>How It Works</h2>

@@ -295,6 +295,34 @@ Requires at least one 15-minute snapshot cycle in the period. If the daemon was 
 
 The digest is an HTML email with compute and storage tables for all three groupings (billing group, lab, user) and GitHub-style utilization heatmaps. By default the heatmaps cover all labs combined. Use `--lab` or `--group` to scope the heatmap to a specific lab or billing group — useful when sending targeted digests to a professor or department. Add `--all-heatmap` to include the all-labs section alongside the filtered one. It's in the QSC report theme (the same look as lobot-status and socdocs' reports), with a plain-text part holding the same tables. If it can't be sent, `send-digest` exits 1, so the timer's run shows as failed (`systemctl status lobot-metrics-digest`) instead of looking fine while nothing arrived. lobot-status warns if the daemon stops recording (no snapshot for 45 minutes).
 
+**On socdocs too.** The standard digest (no `--lab`/`--group`) is also put on socdocs' Reports page, as "Lobot
+monthly usage" (`report-put metrics`): https://newsocdocs.cs.queensu.ca/inventory/reports/view.php?r=metrics&d=now,
+linked from the GPU cluster page. It's marked late only after 35 days. `--publish-only` puts a month up without
+mailing it, and `--no-publish` mails without putting it up. If either the mail or socdocs fails, the other is still
+tried and the run exits 1. Settings: `LOBOT_METRICS_PUBLISH` (default `reports@newsocdocs.cs.queensu.ca`; `none`:
+don't), `LOBOT_METRICS_PUBLISH_KEY` (default croot's `~/.ssh/socdocs-reports-metrics`).
+
+It needs its own key. A key on socdocs can only send one report, and croot's `~/.ssh/socdocs-reports` is
+lobot-status's. As croot on lobot:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'lobot-metrics@lobot: report to socdocs' -f ~/.ssh/socdocs-reports-metrics
+cat ~/.ssh/socdocs-reports-metrics.pub
+```
+
+Then on socdocs, as root, add one line:
+
+```sh
+echo 'from="130.15.6.201",restrict,command="/usr/local/sbin/report-put metrics" ssh-ed25519 AAAA… lobot-metrics@lobot: report to socdocs' >> /var/lib/reports/.ssh/authorized_keys
+```
+
+Check it from lobot (it answers `ok metrics partial`, a placeholder the first real digest replaces):
+
+```sh
+printf '<!doctype html><p>key test</p>\n' | ssh -i ~/.ssh/socdocs-reports-metrics -o BatchMode=yes -o IdentitiesOnly=yes -- reports@newsocdocs.cs.queensu.ca '--partial key test'
+```
+
+
 ### `daemon` — Start the recorder (called by systemd)
 
 ```bash

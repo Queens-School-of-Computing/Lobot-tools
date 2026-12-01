@@ -123,6 +123,7 @@ def test_digest_html_and_text(conn, tmp_path, monkeypatch):
             sent["msg"], sent["to"] = msg, to_addrs
 
     monkeypatch.setattr(emailer.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(emailer.T, "publish", lambda *a: "")
     path = conn.execute("PRAGMA database_list").fetchone()[2]
     emailer.send_monthly_digest(2026, 11, to="x@example.org", db_path=type(tmp_path)(path),
                                 billing_path=tmp_path / "none.yaml")
@@ -164,3 +165,46 @@ def test_snapshotter_reads_users_pvcs(monkeypatch):
     monkeypatch.setattr(snapshotter, "_run_kubectl", fake_kubectl)
     got = asyncio.run(snapshotter.PeriodicSnapshotter(None, None)._fetch_pvcs())
     assert got == [("20aanm", "claim-x-20aanm---d712ab43", 100.0, "longhorn"), ("bob", "claim-bob", 1024.0, None)]
+
+
+@pytest.fixture
+def digest(conn, tmp_path, monkeypatch):
+    """send_monthly_digest on the test database, with the mail and socdocs recorded instead of sent."""
+    from lobot_metrics import emailer
+    calls = {"mail": [], "publish": []}
+    monkeypatch.setattr(emailer, "_smtp_send", lambda subj, html, text, to=None: calls["mail"].append(subj))
+    monkeypatch.setattr(emailer.T, "publish", lambda subj, html, target, key: calls["publish"].append(subj) or
+                        calls.get("why", ""))
+    path = type(tmp_path)(conn.execute("PRAGMA database_list").fetchone()[2])
+
+    def run(**kw):
+        emailer.send_monthly_digest(2026, 11, db_path=path, billing_path=tmp_path / "none.yaml", **kw)
+    run.calls = calls
+    return run
+
+
+def test_the_standard_digest_goes_to_socdocs(digest):
+    digest()
+    assert digest.calls["mail"] == ["Monthly Usage Report — 2026-11"]
+    assert digest.calls["publish"] == ["Lobot usage, November 2026"]
+
+
+def test_a_lab_or_group_digest_stays_mail_only(digest):
+    digest(lab="quarrglab", to="prof@example.org")
+    digest(group="bamlab")
+    assert len(digest.calls["mail"]) == 2 and digest.calls["publish"] == []
+
+
+def test_publish_only_and_no_publish(digest):
+    digest(mail=False)
+    assert digest.calls["mail"] == [] and len(digest.calls["publish"]) == 1
+    digest(publish=False)
+    assert len(digest.calls["mail"]) == 1 and len(digest.calls["publish"]) == 1
+
+
+def test_a_failed_publish_still_mails_but_fails_the_run(digest):
+    from lobot_metrics import emailer
+    digest.calls["why"] = "not published: no key /home/croot/.ssh/socdocs-reports-metrics"
+    with pytest.raises(emailer.DigestNotSent, match="socdocs: not published: no key"):
+        digest()
+    assert len(digest.calls["mail"]) == 1

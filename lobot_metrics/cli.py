@@ -180,6 +180,8 @@ def cmd_send_digest(args: argparse.Namespace) -> None:
             lab=args.lab or None,
             group=args.group or None,
             all_heatmap=args.all_heatmap,
+            mail=not args.publish_only,
+            publish=not args.no_publish,
         )
     except DigestNotSent as exc:     # exit 1, so the timer's run shows as failed in systemd
         print(f"lobot-metrics: {exc}", file=sys.stderr)
@@ -356,6 +358,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # send-digest
     p_digest = sub.add_parser("send-digest", help="Send monthly email digest")
+    p_digest.add_argument(
+        "--publish-only", action="store_true",
+        help="put it on socdocs' Reports page without mailing it",
+    )
+    p_digest.add_argument(
+        "--no-publish", action="store_true",
+        help="mail it without putting it on socdocs (a digest for --lab/--group is never put there)",
+    )
     p_digest.add_argument(
         "--month", required=False, type=_parse_month, metavar="YYYY-MM",
         help="Month to report (default: previous calendar month)",

@@ -19,6 +19,8 @@ from .config import (
     EMAIL_ENABLED,
     FROM_EMAIL,
     HEATMAP_TIMEZONE_NAME,
+    PUBLISH,
+    PUBLISH_KEY,
     SMTP_PASSWORD,
     SMTP_PORT,
     SMTP_SERVER,
@@ -51,7 +53,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="emailer")
 # ── SMTP send ──────────────────────────────────────────────────────────────────
 
 class DigestNotSent(RuntimeError):
-    pass
+    """The mail, or the copy for socdocs, didn't go out (the message says which)."""
 
 
 def _smtp_send(subject: str, body_html: str, body_text: str = "", to: Optional[str] = None) -> None:
@@ -272,8 +274,11 @@ def send_monthly_digest(
     all_heatmap: bool = False,
     db_path: Path = DB_PATH,
     billing_path: Path = BILLING_CONFIG_PATH,
+    mail: bool = True,
+    publish: bool = True,
 ) -> None:
-    """Build and send the monthly digest email (synchronous; call from CLI or cron).
+    """Build and send the monthly digest email (synchronous; call from CLI or cron), and put the standard one (no
+    lab/group filter) on socdocs' Reports page. Raises DigestNotSent if either failed, after trying both.
 
     lab/group: filter heatmaps to a specific lab or billing group.
     all_heatmap: when combined with lab/group, also include the all-labs aggregate section.
@@ -329,7 +334,21 @@ def send_monthly_digest(
     )
     text = build_monthly_text(month_label, rows_lab, rows_group, rows_user, rows_storage_group, rows_storage_user)
     subject = f"Monthly Usage Report — {month_label}"
-    _smtp_send(subject, html, text, to=to)
+    problems = []
+    if mail:
+        try:
+            _smtp_send(subject, html, text, to=to)
+        except DigestNotSent as exc:
+            problems.append(str(exc))
+    if publish and not (lab or group) and PUBLISH.lower() != "none":
+        why = T.publish(f"Lobot usage, {datetime(year, month, 1):%B %Y}", html, PUBLISH, PUBLISH_KEY)
+        if why:
+            logger.error("Digest not put on socdocs: %s", why)
+            problems.append(f"socdocs: {why}")
+        else:
+            logger.info("Digest put on socdocs' Reports page (metrics)")
+    if problems:
+        raise DigestNotSent("; ".join(problems))
 
 
 async def send_monthly_digest_async(

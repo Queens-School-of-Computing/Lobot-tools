@@ -47,3 +47,9 @@ SMTP_USERNAME = None
 SMTP_PASSWORD = None
 FROM_EMAIL = f"{socket.getfqdn().split('.')[0]}@cs.queensu.ca"
 TO_EMAIL = "aaron.visser+lobot@queensu.ca"
+
+# ── socdocs' Reports page (report-put metrics) ─────────────────────────────────
+# The standard monthly digest also goes there ("none": don't). Its own key: a key on socdocs can send only one
+# report, and croot's ~/.ssh/socdocs-reports is lobot-status's (report-put lobot).
+PUBLISH = os.environ.get("LOBOT_METRICS_PUBLISH", "reports@newsocdocs.cs.queensu.ca")
+PUBLISH_KEY = os.environ.get("LOBOT_METRICS_PUBLISH_KEY", str(Path.home() / ".ssh" / "socdocs-reports-metrics"))
