@@ -360,7 +360,10 @@ def check_longhorn(r: Result, now, probe: Probe) -> None:
                 continue
             pct = round(100 * (1 - av / mx))
             lh["disks"].append({"node": node, "disk": disk, "used_pct": pct, "free_gb": round(av), "size_gb": round(mx)})
-            sev = "crit" if pct >= C.DISK_CRIT_PCT else "warn" if pct >= C.DISK_WARN_PCT else ""
+            warn = C.DISK_LIMITS.get(f"{node}:{disk}", C.DISK_LIMITS.get(node))
+            crit = (warn + (100 - warn) // 2) if warn is not None else C.DISK_CRIT_PCT
+            warn = warn if warn is not None else C.DISK_WARN_PCT
+            sev = "crit" if pct >= crit else "warn" if pct >= warn else ""
             if sev:
                 r.add(f"lh:disk:{node}:{disk}", "Longhorn", sev,
                       f"Longhorn disk on {node} is {pct}% full ({round(av)} GB free of {round(mx)})", grace=30)

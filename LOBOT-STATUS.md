@@ -164,6 +164,7 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `HUB_FD` | `900` | the hub process's open files, as proxy-fd-watchdog |
 | `SPAWN_STUCK_MIN`, `POD_STUCK_MIN` | `15`, `15` | |
 | `DISK_WARN_PCT`, `DISK_CRIT_PCT` | `80`, `90` | Longhorn disks |
+| `DISK_LIMITS` | (none) | per disk, for one full on purpose and not growing: `pluto=90` (a node, or `node:disk`) warns at 90 and is critical at 95; the report still shows its real level |
 | `BACKUP_MAX_AGE_H` | `48` | |
 | `DEGRADED_GRACE_MIN` | `60` | |
 | `TLS_WARN_DAYS`, `TLS_CRIT_DAYS` | `20`, `7` | |

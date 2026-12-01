@@ -82,6 +82,10 @@ SPAWN_STUCK_MIN = setting("SPAWN_STUCK_MIN", 15)   # a user's server still start
 POD_STUCK_MIN = setting("POD_STUCK_MIN", 15)       # a system pod Pending / not ready this long
 DISK_WARN_PCT = setting("DISK_WARN_PCT", 80)       # Longhorn disk use
 DISK_CRIT_PCT = setting("DISK_CRIT_PCT", 90)
+# Per-disk warning levels for disks that are full on purpose and not growing: "pluto=90 fz1:disk-2=85" (a node,
+# or node:disk). Critical is then halfway from there to 100 (pluto=90: warns at 90, critical at 95).
+DISK_LIMITS = {k: int(v) for k, _, v in (x.partition("=") for x in setting("DISK_LIMITS", "").split())
+               if v.isdigit()}
 BACKUP_MAX_AGE_H = setting("BACKUP_MAX_AGE_H", 48)  # newest Longhorn backup older than this
 DEGRADED_GRACE_MIN = setting("DEGRADED_GRACE_MIN", 60)  # a degraded volume is normal while it rebuilds
 TLS_WARN_DAYS = setting("TLS_WARN_DAYS", 20)       # Certbot renews at 30 days left: under 20, renewal is failing

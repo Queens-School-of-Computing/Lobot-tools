@@ -527,3 +527,13 @@ def test_collector_healthy_down_stale():
     assert "20 min" in f.text and "Unable to connect" in f.text and "collector:nodes" not in keys(r)
     r = checks.run(FakeProbe(collector_written=NOW - dt.timedelta(minutes=30)))
     assert "collector:file" in keys(r, "warn")
+
+
+def test_a_disk_full_on_purpose_can_have_its_own_limit(monkeypatch):
+    """pluto's one Longhorn replica keeps its disk at 81% and doesn't grow (2026-12-01): DISK_LIMITS="pluto=90"."""
+    monkeypatch.setattr(C, "DISK_LIMITS", {"pluto": 90})
+    lnodes = [lh_node("pluto", 81), lh_node("gpu1", 81)]
+    r = checks.run(FakeProbe(lnodes=lnodes))
+    assert "lh:disk:pluto:default-disk-1" not in keys(r) and "lh:disk:gpu1:default-disk-1" in keys(r, "warn")
+    assert keys(checks.run(FakeProbe(lnodes=[lh_node("pluto", 92)])), "warn") >= {"lh:disk:pluto:default-disk-1"}
+    assert "lh:disk:pluto:default-disk-1" in keys(checks.run(FakeProbe(lnodes=[lh_node("pluto", 96)])), "crit")
