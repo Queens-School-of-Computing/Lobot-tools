@@ -1,8 +1,9 @@
 # Oneshot service run by lobot-status.timer: the GPU cluster's hourly status (see LOBOT-STATUS.md).
 # Install alongside lobot-status.timer, on the control plane (lobot, and lobot-dev for its own report).
 #
-# Root: it reads the kubeadm certificates in /etc/kubernetes/pki, writes /var/lib/lobot-status, and sends the
-# report with /root/.ssh/socdocs-reports, like the DNS and Kea reports.
+# As croot, like proxy-fd-watchdog and lobot-tui: its kubectl (~/.kube/config), its key for socdocs
+# (~/.ssh/socdocs-reports). The kubeadm certificates in /etc/kubernetes/pki are world-readable (only the keys
+# aren't, and they aren't needed). systemd makes /var/lib/lobot-status, owned by croot, readable by the Zabbix agent.
 
 [Unit]
 Description=Lobot GPU cluster status (report to socdocs, mail on problems, file for Zabbix)
@@ -11,9 +12,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=root
+User=croot
 WorkingDirectory=/opt/Lobot/tools
 Environment=PYTHONPATH=/opt/Lobot/tools
-Environment=KUBECONFIG=/etc/kubernetes/admin.conf
+StateDirectory=lobot-status
+StateDirectoryMode=0755
 ExecStart=/usr/bin/python3 -m lobot_status
 TimeoutStartSec=10min

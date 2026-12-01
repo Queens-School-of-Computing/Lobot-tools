@@ -57,7 +57,7 @@ RUNTIME_URL = setting("RUNTIME_URL",
 # ── where things go ────────────────────────────────────────────────────────────
 STATE_DIR = Path(setting("STATE_DIR", "/var/lib/lobot-status"))
 PUBLISH = setting("PUBLISH", "reports@newsocdocs.cs.queensu.ca")    # "none": don't
-PUBLISH_KEY = setting("PUBLISH_KEY", "/root/.ssh/socdocs-reports")
+PUBLISH_KEY = setting("PUBLISH_KEY", str(Path.home() / ".ssh" / "socdocs-reports"))   # croot's
 REPORTS_URL = setting("REPORTS_URL", "https://newsocdocs.cs.queensu.ca/inventory/reports/")
 DAILY_HOUR = setting("DAILY_HOUR", 7)          # the run in this hour sends the whole day's report; others "so far"
 

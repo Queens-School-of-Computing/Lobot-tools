@@ -155,7 +155,7 @@ def _images_certs(r: Result) -> str:
         bits.append(f"Kubernetes certificates: the first runs out in {ce['kube_days']:.0f} days "
                     f"({ce['kube_first']}, {_local(ce['kube_end'], '%Y-%m-%d')})")
     else:
-        bits.append("Kubernetes certificates: not readable here (lobot-status runs as root on the control plane)")
+        bits.append("Kubernetes certificates: none readable here (lobot-status runs on the control plane)")
     return out + T.para(" · ".join(bits))
 
 

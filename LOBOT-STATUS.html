@@ -150,14 +150,16 @@ have gone.</p>
 <p>The open problems and the last 8 days of started/cleared are kept in <code>/var/lib/lobot-status/state.json</code>. The
 daily report's "Last 24 hours" comes from there.</p>
 <h2>Install (on lobot, and on lobot-dev for its own report)</h2>
-<p>It uses only the standard library (python3, kubectl, openssl, ssh), from <code>/opt/Lobot/tools</code>. It runs as root
-because it reads the kubeadm certificates and sends with root's socdocs key, like the DNS and Kea reports.</p>
+<p>It uses only the standard library (python3, kubectl, openssl, ssh), from <code>/opt/Lobot/tools</code>. It runs as
+<strong>croot</strong>, like proxy-fd-watchdog and lobot-tui: croot's kubectl, and croot's key for socdocs. The kubeadm
+certificates in <code>/etc/kubernetes/pki</code> are world-readable (only their private keys aren't, and those aren't needed);
+<code>admin.conf</code> is root's, but croot's <code>~/.kube/config</code> is a copy of it, so its certificate is checked there.</p>
 <ol>
 <li>
-<p><strong>The key for socdocs.</strong> As root on the control plane:</p>
-<pre><code>ssh-keygen -t ed25519 -N '' -C 'lobot-status@lobot: report to socdocs' -f /root/.ssh/socdocs-reports
-cat /root/.ssh/socdocs-reports.pub
-ssh-keyscan newsocdocs.cs.queensu.ca &gt;&gt; /root/.ssh/known_hosts
+<p><strong>The key for socdocs.</strong> As croot on the control plane:</p>
+<pre><code>ssh-keygen -t ed25519 -N '' -C 'lobot-status@lobot: report to socdocs' -f ~/.ssh/socdocs-reports
+cat ~/.ssh/socdocs-reports.pub
+ssh-keyscan newsocdocs.cs.queensu.ca &gt;&gt; ~/.ssh/known_hosts
 </code></pre>
 <p>On socdocs, as root, add one line to <code>/var/lib/reports/.ssh/authorized_keys</code>, with this server's address in
 <code>from="…"</code> and the report's name in <code>command="…"</code>: <code>lobot</code> for lobot, <code>lobot-dev</code> for lobot-dev. Each key
@@ -175,14 +177,16 @@ ssh socdocs-deploy lock
 <code>install</code> it by hand, as in qsc-socdocs' README.</p>
 </li>
 <li>
-<p><strong>Try it</strong>, changing nothing and sending nothing:</p>
-<pre><code>cd /opt/Lobot/tools &amp;&amp; sudo python3 -m lobot_status --dry-run
-sudo python3 -m lobot_status --html &gt; /tmp/lobot-status.html     # the report, to look at
+<p><strong>Try it</strong> as croot, changing nothing and sending nothing (the second line writes the report to look at):</p>
+<pre><code>cd /opt/Lobot/tools &amp;&amp; python3 -m lobot_status --dry-run
+python3 -m lobot_status --html &gt; /tmp/lobot-status.html
 </code></pre>
 </li>
 <li>
-<p><strong>Check the email and socdocs:</strong></p>
-<pre><code>cd /opt/Lobot/tools &amp;&amp; sudo python3 -m lobot_status --test-mail --hourly
+<p><strong>Check the email and socdocs.</strong> The service has systemd make its folder; for this first run by hand, make it
+    once yourself:</p>
+<pre><code>sudo install -d -o croot -g croot -m 0755 /var/lib/lobot-status
+cd /opt/Lobot/tools &amp;&amp; python3 -m lobot_status --test-mail --hourly
 </code></pre>
 <p>This emails the open problems (or "all well") and puts a "so far today" report on the Reports page.</p>
 </li>
@@ -230,7 +234,7 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 </tr>
 <tr>
 <td><code>PUBLISH_KEY</code></td>
-<td><code>/root/.ssh/socdocs-reports</code></td>
+<td><code>~/.ssh/socdocs-reports</code> (croot's)</td>
 <td></td>
 </tr>
 <tr>

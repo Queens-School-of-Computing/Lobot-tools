@@ -68,14 +68,16 @@ daily report's "Last 24 hours" comes from there.
 
 ## Install (on lobot, and on lobot-dev for its own report)
 
-It uses only the standard library (python3, kubectl, openssl, ssh), from `/opt/Lobot/tools`. It runs as root
-because it reads the kubeadm certificates and sends with root's socdocs key, like the DNS and Kea reports.
+It uses only the standard library (python3, kubectl, openssl, ssh), from `/opt/Lobot/tools`. It runs as
+**croot**, like proxy-fd-watchdog and lobot-tui: croot's kubectl, and croot's key for socdocs. The kubeadm
+certificates in `/etc/kubernetes/pki` are world-readable (only their private keys aren't, and those aren't needed);
+`admin.conf` is root's, but croot's `~/.kube/config` is a copy of it, so its certificate is checked there.
 
-1. **The key for socdocs.** As root on the control plane:
+1. **The key for socdocs.** As croot on the control plane:
 
-        ssh-keygen -t ed25519 -N '' -C 'lobot-status@lobot: report to socdocs' -f /root/.ssh/socdocs-reports
-        cat /root/.ssh/socdocs-reports.pub
-        ssh-keyscan newsocdocs.cs.queensu.ca >> /root/.ssh/known_hosts
+        ssh-keygen -t ed25519 -N '' -C 'lobot-status@lobot: report to socdocs' -f ~/.ssh/socdocs-reports
+        cat ~/.ssh/socdocs-reports.pub
+        ssh-keyscan newsocdocs.cs.queensu.ca >> ~/.ssh/known_hosts
 
     On socdocs, as root, add one line to `/var/lib/reports/.ssh/authorized_keys`, with this server's address in
     `from="…"` and the report's name in `command="…"`: `lobot` for lobot, `lobot-dev` for lobot-dev. Each key
@@ -94,14 +96,16 @@ because it reads the kubeadm certificates and sends with root's socdocs key, lik
     The GPU cluster page's Status report card (`web/gpu_cluster.html`) isn't a deploy piece: copy it over and
     `install` it by hand, as in qsc-socdocs' README.
 
-2. **Try it**, changing nothing and sending nothing:
+2. **Try it** as croot, changing nothing and sending nothing (the second line writes the report to look at):
 
-        cd /opt/Lobot/tools && sudo python3 -m lobot_status --dry-run
-        sudo python3 -m lobot_status --html > /tmp/lobot-status.html     # the report, to look at
+        cd /opt/Lobot/tools && python3 -m lobot_status --dry-run
+        python3 -m lobot_status --html > /tmp/lobot-status.html
 
-3. **Check the email and socdocs:**
+3. **Check the email and socdocs.** The service has systemd make its folder; for this first run by hand, make it
+    once yourself:
 
-        cd /opt/Lobot/tools && sudo python3 -m lobot_status --test-mail --hourly
+        sudo install -d -o croot -g croot -m 0755 /var/lib/lobot-status
+        cd /opt/Lobot/tools && python3 -m lobot_status --test-mail --hourly
 
     This emails the open problems (or "all well") and puts a "so far today" report on the Reports page.
 
@@ -127,7 +131,7 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `REPORT_NAME` | the host's short name | `lobot` / `lobot-dev`: the report's title and mail subject (the key on socdocs decides where it's filed) |
 | `PUBLIC_HOST` | `<short name>.cs.queensu.ca` | where the hub and its certificate are checked |
 | `PUBLISH` | `reports@newsocdocs.cs.queensu.ca` | `none`: don't send the report |
-| `PUBLISH_KEY` | `/root/.ssh/socdocs-reports` | |
+| `PUBLISH_KEY` | `~/.ssh/socdocs-reports` (croot's) | |
 | `DAILY_HOUR` | `7` | the run in this hour sends the whole day's report |
 | `MAIL` | `true` | `false`: never mail |
 | `MAIL_TO` | `aaron.visser+lobot@queensu.ca,whb1+lobot@queensu.ca` | |

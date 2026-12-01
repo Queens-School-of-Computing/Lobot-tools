@@ -10,6 +10,7 @@ import socket
 import ssl
 import subprocess
 import urllib.request
+from pathlib import Path
 
 from . import config as C
 
@@ -86,19 +87,21 @@ class Probe:
         return dt.datetime.fromtimestamp(ssl.cert_time_to_seconds(after), dt.timezone.utc)
 
     def kube_certs(self) -> dict[str, dt.datetime]:
-        """The control plane's kubeadm certificates (pki/*.crt, etcd's, and those inside admin.conf and the other
-        kubeconfigs) and when each runs out. Empty when they can't be read (not root, or not a control plane)."""
+        """The control plane's kubeadm certificates (pki/*.crt and etcd's, world-readable) and the client certificates
+        in the kubeconfigs we can read (croot's ~/.kube/config, a copy of admin.conf; /etc/kubernetes/*.conf only as
+        root), and when each runs out. Empty when none can be read (not a control plane)."""
         out = {}
         for f in sorted(list(C.KUBE_PKI.glob("*.crt")) + list(C.KUBE_PKI.glob("etcd/*.crt"))):
             try:
                 out[str(f.relative_to(C.KUBE_PKI))] = _cert_end(f.read_bytes())
             except (OSError, ProbeError):
                 continue
-        for f in sorted(C.KUBE_CONFS.glob("*.conf")):
+        confs = sorted(C.KUBE_CONFS.glob("*.conf")) + [Path.home() / ".kube" / "config"]
+        for f in confs:
             try:
                 m = re.search(r"client-certificate-data:\s*(\S+)", f.read_text())
                 if m:
-                    out[f.name] = _cert_end(base64.b64decode(m.group(1)))
+                    out["~/.kube/config" if f.name == "config" else f.name] = _cert_end(base64.b64decode(m.group(1)))
             except (OSError, ValueError, ProbeError):
                 continue
         return out
