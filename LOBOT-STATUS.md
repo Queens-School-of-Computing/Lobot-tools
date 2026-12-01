@@ -84,8 +84,14 @@ because it reads the kubeadm certificates and sends with root's socdocs key, lik
         echo 'from="<lobot's IP>",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
          >> /var/lib/reports/.ssh/authorized_keys
 
-    socdocs must have the version of `report-put` that knows `lobot` and `lobot-dev` (qsc-socdocs
-    `reports/install-reports`).
+    First, socdocs needs the `report-put` that knows `lobot` and `lobot-dev`. From your Mac (it installs qsc-socdocs'
+    main from GitLab; no copying):
+
+        ssh socdocs-deploy reports      # report-put and the Reports page, with the Lobot card
+        ssh socdocs-deploy lock         # the menu page (its Daily reports card names Lobot)
+
+    The GPU cluster page's Status report card (`web/gpu_cluster.html`) isn't a deploy piece: copy it over and
+    `install` it by hand, as in qsc-socdocs' README.
 
 2. **Try it**, changing nothing and sending nothing:
 
