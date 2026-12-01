@@ -128,7 +128,7 @@ def check_nodes(r: Result, now, nodes: list, pods: list) -> None:
         node = p.get("spec", {}).get("nodeName")
         if not node or p.get("status", {}).get("phase") not in ("Pending", "Running"):
             continue
-        g = gpu_requests(p)
+        g = {k: v for k, v in gpu_requests(p).items() if v}   # "nvidia.com/gpu: 0" holds none
         if g:
             for k, v in g.items():
                 used.setdefault(node, {})[k] = used.get(node, {}).get(k, 0) + v
@@ -352,30 +352,52 @@ IMAGE_RE = re.compile(r'<option value="([a-z0-9][a-z0-9._/-]*/[a-z0-9._-]+:[A-Za
 KUBELET_IMAGE_CAP = 50   # kubelet lists at most this many images per node (nodeStatusMaxImages)
 
 
+def parse_auto_pull(text: str) -> dict[str, set]:
+    """auto-pull-images.conf -> {image: nodes excluded}. It pulls each onto every worker node but those."""
+    out = {}
+    for line in text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        tok = dict(t.split("=", 1) for t in line.split() if "=" in t)
+        if tok.get("tag"):
+            out[tok["tag"]] = {x for x in tok.get("exclude", "").split(",") if x}
+    return out
+
+
 def check_images(r: Result, nodes: list, probe: Probe) -> None:
-    info = {"offered": [], "missing": {}}
+    """Which node has which image. Images aren't meant to be everywhere: auto-pull-images keeps each nightly on the
+    nodes its config names, and anything else is pulled by the first server that needs it (slower, but it works).
+    So the problem is only a node auto-pull-images should have kept it on, without it: its pull failed."""
+    info = {"offered": [], "auto_pull": {}, "nodes": 0, "on": {}, "missing": {}}
     r.facts["images"] = info
     try:
-        offered = list(dict.fromkeys(IMAGE_RE.findall(probe.runtime_setting())))
+        info["offered"] = list(dict.fromkeys(IMAGE_RE.findall(probe.runtime_setting())))
     except ProbeError as ex:
         r.couldnt("the spawn form's images", ex)
-        return
-    info["offered"] = offered
+    auto = parse_auto_pull(probe.auto_pull_conf())
+    info["auto_pull"] = {img: sorted(ex) for img, ex in auto.items()}
+    images = list(dict.fromkeys(info["offered"] + list(auto)))
+    workers = []
     for n in nodes:
-        labels, st = n["metadata"].get("labels", {}), n.get("status", {})
-        is_gpu = any(int(v) for k, v in st.get("capacity", {}).items() if k.startswith("nvidia.com/") and v.isdigit())
-        if not is_gpu or n.get("spec", {}).get("unschedulable") or _cond(n, "Ready") != "True" \
+        labels, st = n["metadata"].get("labels") or {}, n.get("status", {})
+        if n.get("spec", {}).get("unschedulable") or _cond(n, "Ready") != "True" \
                 or "node-role.kubernetes.io/control-plane" in labels:
-            continue
-        imgs = st.get("images", []) or []
+            continue          # Not Ready / cordoned are reported as such; the control plane runs no servers
+        imgs = st.get("images") or []
         have = {_norm_image(x) for i in imgs for x in (i.get("names") or [])}   # untagged images: names is null
-        for img in offered:
-            if img not in have and len(imgs) < KUBELET_IMAGE_CAP:
-                info["missing"].setdefault(img, []).append(n["metadata"]["name"])
+        workers.append((n["metadata"]["name"], have, len(imgs) >= KUBELET_IMAGE_CAP))
+    info["nodes"] = len(workers)
+    for img in images:
+        info["on"][img] = sorted(name for name, have, _ in workers if img in have)
+        if img in auto:
+            gone = sorted(name for name, have, full in workers
+                          if name not in auto[img] and img not in have and not full)
+            if gone:
+                info["missing"][img] = gone
     for img, where in info["missing"].items():
         r.add(f"img:{img}", "Images & certs", "warn",
-              f"{img.split('/')[-1]} (on the spawn form) isn't on {len(where)} GPU node(s): {', '.join(sorted(where))}",
-              grace=C.IMAGE_GRACE_H * 60)
+              f"{img.split('/')[-1]} isn't on {', '.join(where)}, though auto-pull-images keeps it there "
+              f"(its pull failed? see /var/log/lobot/auto-pull-images*)", grace=C.IMAGE_GRACE_H * 60)
 
 
 def check_certs(r: Result, now, probe: Probe) -> None:

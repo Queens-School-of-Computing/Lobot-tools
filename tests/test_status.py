@@ -73,6 +73,7 @@ class FakeProbe:
         self.vols = kw.get("vols", [volume("pvc-1", backup=iso(60 * 5), pvc="claim-alice")])
         self.lnodes = kw.get("lnodes", [lh_node("gpu1"), lh_node("gpu2")])
         self.images = kw.get("images", [IMG_A, IMG_B])
+        self.auto = kw.get("auto", "")
         self.proxy = kw.get("proxy", (150, 64000))
         self.hub = kw.get("hub", "5.2.1")
         self.tls = kw.get("tls", NOW + dt.timedelta(days=60))
@@ -107,6 +108,9 @@ class FakeProbe:
 
     def kube_certs(self):
         return self.kcerts
+
+    def auto_pull_conf(self):
+        return self.auto
 
     def runtime_setting(self):
         return "".join(f'<option value="{i}">x</option>' for i in self.images)
@@ -172,18 +176,33 @@ def test_longhorn():
     assert r.facts["longhorn"]["disks"][0]["used_pct"] == 95
 
 
-def test_images_missing_only_on_schedulable_gpu_nodes():
-    nodes = [node("lobot", control=True), node("gpu1", 4, images=(IMG_A,)), node("gpu2", 4, images=(IMG_A,), cordoned=True),
-             node("cpu1", 0)]
-    r = checks.run(FakeProbe(nodes=nodes))
-    assert r.facts["images"]["missing"] == {IMG_B: ["gpu1"]}
-    f = next(f for f in r.findings if f.key == f"img:{IMG_B}")
-    assert f.grace == C.IMAGE_GRACE_H * 60 and "gpu1" in f.text
+def test_images_only_auto_pulled_ones_are_problems():
+    """Images aren't meant to be everywhere (found on lobot, 2026-12-01): auto-pull-images keeps each nightly on
+    the nodes its config names. Only those nodes lacking it are a problem."""
+    nodes = [node("lobot", control=True), node("gpu1", 4, images=(IMG_A,)), node("gpu2", 4, images=()),
+             node("gpu3", 4, images=(), cordoned=True), node("gpu4", 4, images=())]
+    auto = (f"# comment\ntag={IMG_A}  exclude=gpu4,gpu9  notify=x@example.org\n"
+            f"tag={IMG_B} exclude=gpu1,gpu2,gpu4\n")
+    r = checks.run(FakeProbe(nodes=nodes, auto=auto))
+    im = r.facts["images"]
+    assert im["missing"] == {IMG_A: ["gpu2"]}                 # not gpu4 (excluded), not gpu3 (cordoned), not lobot
+    assert im["on"][IMG_A] == ["gpu1"] and im["on"][IMG_B] == [] and im["nodes"] == 3
+    f = next(f for f in r.findings if f.key == f"img:{IMG_A}")
+    assert f.grace == C.IMAGE_GRACE_H * 60 and "gpu2" in f.text and "auto-pull" in f.text
+    assert f"img:{IMG_B}" not in keys(r)                      # the only node it's meant for is gpu3, cordoned
+    h = report.report_html(r, State(), False, NOW)
+    assert "auto-pull: MISSING on gpu2" in h
+
+
+def test_images_not_auto_pulled_are_never_problems():
+    r = checks.run(FakeProbe(nodes=[node("gpu1", 4, images=())]))
+    assert not [f for f in r.findings if f.key.startswith("img:")]
+    assert r.facts["images"]["on"] == {IMG_A: [], IMG_B: []}
 
 
 def test_image_list_cap_means_unknown_not_missing():
     full = tuple(f"x/filler:{i}" for i in range(checks.KUBELET_IMAGE_CAP))
-    r = checks.run(FakeProbe(nodes=[node("gpu1", 4, images=full)]))
+    r = checks.run(FakeProbe(nodes=[node("gpu1", 4, images=full)], auto=f"tag={IMG_A}\n"))
     assert not r.facts["images"]["missing"]
 
 
@@ -335,7 +354,7 @@ def test_untagged_images_have_null_names():
     """Kubernetes lists untagged images with "names": null (found on lobot, 2026-12-01)."""
     n = node("gpu1", 4, images=(IMG_A, IMG_B))
     n["status"]["images"].append({"names": None, "sizeBytes": 123})
-    r = checks.run(FakeProbe(nodes=[n]))
+    r = checks.run(FakeProbe(nodes=[n], auto=f"tag={IMG_A}\n"))
     assert not r.facts["images"]["missing"] and not r.facts.get("errors")
 
 
@@ -345,3 +364,13 @@ def test_a_bug_in_one_check_doesnt_stop_the_others(monkeypatch):
     assert "check:Longhorn" in keys(r, "warn")
     assert "ZeroDivisionError" in r.facts["errors"][0]
     assert r.facts["hub"]["users_active"] == 1 and r.facts["certs"]["tls_days"] == 60.0   # the rest still ran
+
+
+def test_zero_gpu_limit_holds_no_gpus():
+    """A pod with "nvidia.com/gpu: 0" holds none (found on lobot, 2026-12-01)."""
+    pods = [pod("hub-1", component="hub"), pod("proxy-1", component="proxy"),
+            pod("jupyter-z", component="singleuser-server", node_name="gpu1", gpus=0, created=60 * 24 * 30, user="z")]
+    pods[2]["spec"]["containers"][0]["resources"] = {"limits": {"nvidia.com/gpu": "0"}}
+    r = checks.run(FakeProbe(pods=pods))
+    assert not [f for f in r.findings if f.key.startswith("gpu:longpod")]
+    assert r.facts["gpus"]["used"] == 0

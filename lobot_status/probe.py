@@ -106,6 +106,13 @@ class Probe:
                 continue
         return out
 
+    def auto_pull_conf(self) -> str:
+        """auto-pull-images.conf: which images it keeps on which nodes. "" if there's none."""
+        try:
+            return C.AUTO_PULL_CONF.read_text()
+        except OSError:
+            return ""
+
     def runtime_setting(self) -> str:
         """The spawn form's settings (which images it offers): GitHub first, as the hub reads it, else the copy in
         the cluster folder."""

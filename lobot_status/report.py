@@ -144,10 +144,22 @@ def _longhorn(r: Result, now: dt.datetime) -> str:
 def _images_certs(r: Result) -> str:
     im, ce = r.facts.get("images", {}), r.facts.get("certs", {})
     out = T.h2("Images & certificates")
-    if im.get("offered"):
-        rows = [[i.split("/")[-1], (f"missing on {', '.join(sorted(im['missing'][i]))}", "#9a6700")
-                 if i in im.get("missing", {}) else ("on every GPU node", T.GREEN)] for i in im["offered"]]
-        out += T.table(["On the spawn form", ""], rows, mono_cols=(0,))
+    rows = []
+    for img in dict.fromkeys(im.get("offered", []) + list(im.get("auto_pull", {}))):
+        on = im.get("on", {}).get(img, [])
+        where = f"on {len(on)} of {im.get('nodes', 0)} nodes" + (f": {', '.join(on)}" if 0 < len(on) <= 6 else "")
+        if img in im.get("missing", {}):
+            auto = (f"auto-pull: MISSING on {', '.join(im['missing'][img])}", T.RED)
+        elif img in im.get("auto_pull", {}):
+            auto = ("auto-pull: all there", T.GREEN)
+        else:
+            auto = ("not auto-pulled", T.MUTED)
+        rows.append([img.split("/")[-1] + ("" if img in im.get("offered", []) else "  (not on the spawn form)"),
+                     where, auto])
+    if rows:
+        out += T.table(["Image", "Nodes that have it", ""], rows, mono_cols=(0,), widths=("", "", "200"))
+        out += T.note("An image a node doesn't have is pulled by the first server that needs it there (slower, but it "
+                      "works). Only a node auto-pull-images.conf says should have it, without it, is a problem.")
     bits = []
     if ce.get("tls_days") is not None:
         bits.append(f"{C.PUBLIC_HOST}'s certificate: {ce['tls_days']:.0f} days left ({_local(ce['tls_end'], '%Y-%m-%d')})")

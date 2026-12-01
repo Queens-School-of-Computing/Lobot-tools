@@ -31,7 +31,7 @@ too, so its report gives the whole picture.
 | | A Longhorn disk is ≥ 80 % full (≥ 90 %: critical) | warning | 30 min |
 | | A Longhorn node isn't Ready or Schedulable | warning | 10 min |
 | | No backup for 48 hours (the newest of all volumes), or the backup target is unavailable | warning | — / 60 min |
-| Images & certs | An image on the spawn form isn't on a schedulable GPU node | warning | 6 h |
+| Images & certs | An image isn't on a node that `auto-pull-images.conf` says should have it (its pull failed) | warning | 6 h |
 | | `lobot.cs.queensu.ca`'s certificate has under 20 days left (Certbot renews at 30, so renewal is failing); under 7 days, or invalid: critical | warning | — |
 | | A kubeadm certificate (`/etc/kubernetes/pki`, `admin.conf` and the other kubeconfigs) runs out within 30 days (7: critical) | warning | — |
 | Cluster | A node is Not Ready (critical), or under memory, disk or PID pressure | | 10 min |
@@ -45,12 +45,17 @@ The report also shows:
 - the running servers (user, node, GPUs, when started);
 - GPUs in use against free on each node;
 - the fullest Longhorn disks;
-- which spawn-form images each node is missing;
+- which nodes have each image (spawn form and auto-pull);
 - how many days each certificate has left.
 
-**Images.** The spawn form's images are read from `runtime_setting.yaml` on GitHub, the copy the hub uses (or
-`/opt/Lobot/runtime_setting.yaml` if GitHub doesn't answer). They're compared with each node's own list of images.
-The kubelet reports at most 50 images per node, so a node with 50 or more counts as "unknown", not "missing".
+**Images.** Images aren't meant to be on every node. auto-pull-images keeps each nightly only on the nodes its
+config names (`/opt/Lobot/tools/auto-pull-images.conf`: every worker except the line's `exclude=`), and an image a
+node doesn't have is pulled by the first server that needs it there: slower, but it works. So the only problem is a
+node that auto-pull-images should keep an image on, without it. Cordoned and Not Ready nodes, and the control plane,
+aren't expected to have anything. The report's table shows which nodes have each image on the spawn form (read from
+`runtime_setting.yaml` on GitHub, the copy the hub uses, or `/opt/Lobot/runtime_setting.yaml`) or in
+auto-pull-images.conf. The kubelet reports at most 50 images per node, so a node with 50 or more counts as
+"unknown", not "missing".
 
 ## Mail: started and cleared
 
@@ -145,7 +150,8 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `DEGRADED_GRACE_MIN` | `60` | |
 | `TLS_WARN_DAYS`, `TLS_CRIT_DAYS` | `20`, `7` | |
 | `KUBE_CERT_WARN_DAYS`, `KUBE_CERT_CRIT_DAYS` | `30`, `7` | |
-| `IMAGE_GRACE_H` | `6` | |
+| `IMAGE_GRACE_H` | `6` | a new nightly, before auto-pull-images has pulled it |
+| `AUTO_PULL_CONF` | `/opt/Lobot/tools/auto-pull-images.conf` | |
 | `GPU_POD_LONG_DAYS` | `7` | the note about pods holding GPUs |
 
 ## Commands

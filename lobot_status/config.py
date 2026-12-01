@@ -51,6 +51,7 @@ LONGHORN_NS = setting("LONGHORN_NAMESPACE", "longhorn-system")
 KUBECTL = setting("KUBECTL", "kubectl")
 KUBE_PKI = Path(setting("KUBE_PKI", "/etc/kubernetes/pki"))
 KUBE_CONFS = Path(setting("KUBE_CONFS", "/etc/kubernetes"))     # admin.conf etc. carry certificates too
+AUTO_PULL_CONF = Path(setting("AUTO_PULL_CONF", "/opt/Lobot/tools/auto-pull-images.conf"))  # which node keeps which image
 RUNTIME_URL = setting("RUNTIME_URL",
                       "https://raw.githubusercontent.com/Queens-School-of-Computing/Lobot/main/runtime_setting.yaml")
 
@@ -81,7 +82,7 @@ TLS_WARN_DAYS = setting("TLS_WARN_DAYS", 20)       # Certbot renews at 30 days l
 TLS_CRIT_DAYS = setting("TLS_CRIT_DAYS", 7)
 KUBE_CERT_WARN_DAYS = setting("KUBE_CERT_WARN_DAYS", 30)  # kubeadm's certificates last a year
 KUBE_CERT_CRIT_DAYS = setting("KUBE_CERT_CRIT_DAYS", 7)
-IMAGE_GRACE_H = setting("IMAGE_GRACE_H", 6)        # a new image on the spawn form, not yet pulled everywhere
+IMAGE_GRACE_H = setting("IMAGE_GRACE_H", 6)        # a new nightly, not yet pulled by auto-pull-images
 GPU_POD_LONG_DAYS = setting("GPU_POD_LONG_DAYS", 7)  # a note, never mailed
 EVENT_KEEP_DAYS = 8
 

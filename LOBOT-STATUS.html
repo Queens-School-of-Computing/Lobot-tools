@@ -92,7 +92,7 @@ too, so its report gives the whole picture.</p>
 </tr>
 <tr>
 <td>Images &amp; certs</td>
-<td>An image on the spawn form isn't on a schedulable GPU node</td>
+<td>An image isn't on a node that <code>auto-pull-images.conf</code> says should have it (its pull failed)</td>
 <td>warning</td>
 <td>6 h</td>
 </tr>
@@ -134,11 +134,16 @@ too, so its report gives the whole picture.</p>
 - the running servers (user, node, GPUs, when started);
 - GPUs in use against free on each node;
 - the fullest Longhorn disks;
-- which spawn-form images each node is missing;
+- which nodes have each image (spawn form and auto-pull);
 - how many days each certificate has left.</p>
-<p><strong>Images.</strong> The spawn form's images are read from <code>runtime_setting.yaml</code> on GitHub, the copy the hub uses (or
-<code>/opt/Lobot/runtime_setting.yaml</code> if GitHub doesn't answer). They're compared with each node's own list of images.
-The kubelet reports at most 50 images per node, so a node with 50 or more counts as "unknown", not "missing".</p>
+<p><strong>Images.</strong> Images aren't meant to be on every node. auto-pull-images keeps each nightly only on the nodes its
+config names (<code>/opt/Lobot/tools/auto-pull-images.conf</code>: every worker except the line's <code>exclude=</code>), and an image a
+node doesn't have is pulled by the first server that needs it there: slower, but it works. So the only problem is a
+node that auto-pull-images should keep an image on, without it. Cordoned and Not Ready nodes, and the control plane,
+aren't expected to have anything. The report's table shows which nodes have each image on the spawn form (read from
+<code>runtime_setting.yaml</code> on GitHub, the copy the hub uses, or <code>/opt/Lobot/runtime_setting.yaml</code>) or in
+auto-pull-images.conf. The kubelet reports at most 50 images per node, so a node with 50 or more counts as
+"unknown", not "missing".</p>
 <h2>Mail: started and cleared</h2>
 <p>A problem is mailed once it has lasted its <strong>grace</strong>. A degraded volume that finishes rebuilding within an hour,
 or a new nightly image that <code>auto-pull-images</code> pulls within 6 hours, never sends an email. Each problem then sends
@@ -305,6 +310,11 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 <tr>
 <td><code>IMAGE_GRACE_H</code></td>
 <td><code>6</code></td>
+<td>a new nightly, before auto-pull-images has pulled it</td>
+</tr>
+<tr>
+<td><code>AUTO_PULL_CONF</code></td>
+<td><code>/opt/Lobot/tools/auto-pull-images.conf</code></td>
 <td></td>
 </tr>
 <tr>
