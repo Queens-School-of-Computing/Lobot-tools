@@ -92,9 +92,15 @@ too, so its report gives the whole picture.</p>
 </tr>
 <tr>
 <td>Images &amp; certs</td>
-<td>An image isn't on a node that <code>auto-pull-images.conf</code> says should have it (its pull failed)</td>
+<td>An image isn't on a node that <code>auto-pull-images.conf</code> says should have it (its pull failed, or something deleted it)</td>
 <td>warning</td>
 <td>6 h</td>
+</tr>
+<tr>
+<td></td>
+<td>An <code>image-cleanup-*</code> or <code>image-pull-*</code> pod still running after 2 hours: a leftover that can repeat an old run (an image-cleanup DaemonSet did, hourly for 180 days on kickstart)</td>
+<td>warning</td>
+<td>—</td>
 </tr>
 <tr>
 <td></td>

@@ -248,10 +248,29 @@ def check_hub(r: Result, now, pods: list, probe: Probe) -> None:
     r.facts["users"] = sorted(users, key=lambda u: u["user"])
 
 
+LEFTOVER_PREFIXES = ("image-cleanup-", "image-pull-")
+LEFTOVER_AFTER_H = 2
+
+
 def check_pods(r: Result, now, pods: list) -> None:
-    """Pods other than users' servers that are stuck: crash-looping, can't pull, Pending or not ready too long."""
+    """Pods other than users' servers that are stuck: crash-looping, can't pull, Pending or not ready too long.
+    And image-cleanup.sh / image-pull.sh pods still going hours later: a DaemonSet left behind by image-cleanup
+    repeats its old cleanup every time its pod restarts (one did, hourly, for 180 days on kickstart)."""
     for p in pods:
         md, st = p["metadata"], p.get("status", {})
+        if md.get("namespace") == "kube-system" and md["name"].startswith(LEFTOVER_PREFIXES) \
+                and st.get("phase") in ("Running", "Pending"):
+            start = ts(md.get("creationTimestamp"))
+            if start and (now - start).total_seconds() > LEFTOVER_AFTER_H * 3600:
+                restarts = sum(cs.get("restartCount", 0) for cs in st.get("containerStatuses") or [])
+                tool = "image-cleanup" if md["name"].startswith("image-cleanup-") else "image-pull"
+                fix = ("kubectl delete ds image-cleanup -n kube-system; kubectl delete cm image-cleanup-inuse -n kube-system"
+                       if tool == "image-cleanup" else f"kubectl delete pod {md['name']} -n kube-system")
+                r.add(f"leftover:{md['name']}", "Images & certs", "warn",
+                      f"Leftover {tool} pod {md['name']} on {p.get('spec', {}).get('nodeName') or '?'}, "
+                      f"{ago(now, start)} old" + (f", restarted {restarts} times" if restarts else "")
+                      + f" (it can repeat an old run). Remove it: {fix}")
+            continue
         if md.get("labels", {}).get("component") == "singleuser-server" or st.get("phase") in ("Succeeded", "Failed"):
             continue
         name = f"{md.get('namespace')}/{md['name']}"

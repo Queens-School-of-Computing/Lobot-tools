@@ -31,7 +31,8 @@ too, so its report gives the whole picture.
 | | A Longhorn disk is ≥ 80 % full (≥ 90 %: critical) | warning | 30 min |
 | | A Longhorn node isn't Ready or Schedulable | warning | 10 min |
 | | No backup for 48 hours (the newest of all volumes), or the backup target is unavailable | warning | — / 60 min |
-| Images & certs | An image isn't on a node that `auto-pull-images.conf` says should have it (its pull failed) | warning | 6 h |
+| Images & certs | An image isn't on a node that `auto-pull-images.conf` says should have it (its pull failed, or something deleted it) | warning | 6 h |
+| | An `image-cleanup-*` or `image-pull-*` pod still running after 2 hours: a leftover that can repeat an old run (an image-cleanup DaemonSet did, hourly for 180 days on kickstart) | warning | — |
 | | `lobot.cs.queensu.ca`'s certificate has under 20 days left (Certbot renews at 30, so renewal is failing); under 7 days, or invalid: critical | warning | — |
 | | A kubeadm certificate (`/etc/kubernetes/pki`, `admin.conf` and the other kubeconfigs) runs out within 30 days (7: critical) | warning | — |
 | Cluster | A node is Not Ready (critical), or under memory, disk or PID pressure | | 10 min |

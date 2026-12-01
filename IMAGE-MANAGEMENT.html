@@ -410,6 +410,17 @@ helm upgrade ...
 <li>Collects logs from all pods and reports results</li>
 <li>Deletes the DaemonSet and ConfigMap on completion</li>
 </ol>
+<h3 id="image-cleanup-leftover">A DaemonSet must never be left behind</h3>
+<p>A DaemonSet's pod is always restarted when it exits. So a cleanup DaemonSet left behind by an interrupted run keeps repeating that run's cleanup, with its old keep list, for as long as it exists. This happened: one left behind in June 2026 ran hourly on kickstart for 180 days (4307 restarts), deleting every nightly that auto-pull-images pulled there within the hour. Found and removed 2026-12-01. Three things now prevent it:</p>
+<ul>
+<li><strong>The script always deletes it.</strong> An exit handler removes the DaemonSet and ConfigMap however the run ends: an error, Ctrl-C, or a dropped ssh session.</li>
+<li><strong>A pod that starts late cleans nothing.</strong> Each pod knows when the run made its DaemonSet. One started more than 2 hours later (a leftover being restarted, or a node rebooting) logs <code>Stale image-cleanup DaemonSet … NOT cleaning</code> and waits.</li>
+<li><strong>The pods don't exit.</strong> After cleaning they wait until the script deletes them, instead of <code>sleep 3600</code> and exiting, which made the DaemonSet start them again every hour.</li>
+</ul>
+<p>lobot-status also warns about any <code>image-cleanup-*</code> or <code>image-pull-*</code> pod still running after 2 hours (see LOBOT-STATUS). To check by hand, and to remove a leftover:</p>
+<pre><code>kubectl get ds,pods,configmap -n kube-system | grep image-cleanup
+kubectl delete ds image-cleanup -n kube-system
+kubectl delete configmap image-cleanup-inuse -n kube-system</code></pre>
 <h3>Node Pre-Flight Checks</h3>
 <p>Before generating the DaemonSet, the script checks every node in the target list:</p>
 <ul>
@@ -581,6 +592,7 @@ tag=queensschoolofcomputingdocker/gpu-jupyter-latest:13.2.1cudnn-2.20.0tf-matlab
 <pre><code>rm /opt/Lobot/tools/pull-digests/*20260313-nightly*</code></pre>
 <p>To force a re-pull for a single node only:</p>
 <pre><code>rm /opt/Lobot/tools/pull-digests/*20260313-nightly*___duotronic</code></pre>
+<p>The cache records what auto-pull-images pulled, not what the node still has. If something deletes an image afterwards, the cache still says "already up to date" and it isn't pulled again. lobot-status notices that: it compares the nodes' own image lists with <code>auto-pull-images.conf</code> and warns when a node is missing an image it should have. Clear that node's cache files to have it pulled again.</p>
 <h3 id="deploy-stats">Deploy Stats</h3>
 <p>When at least one node pulled an image, the script can attach the run's stats (nodes ok / nodes attempted / duration) to the matching build entry in the gpu-jupyter-latest <strong>image changelog</strong> (<code>IMAGE-CHANGELOG.md</code> — see the "Build changelog" section of BUILD-PUSH-QSCIMAGES in that repo). The changelog entry then shows when each nightly actually reached the cluster:</p>
 <pre><code>**Deployed:** 2026-06-11 · 2/2 nodes · 22m 0s</code></pre>

@@ -498,6 +498,19 @@ echo "=========================================="
 echo " STEP 1: Generating DaemonSet with image"
 echo "=========================================="
 
+# From here on the DaemonSet and ConfigMap must not outlive this run, however it ends (error, Ctrl-C, a dropped
+# ssh session). A DaemonSet's pod is always restarted, so one left behind repeats this cleanup for ever: in
+# 2026 one did, hourly for 180 days on kickstart, deleting every nightly auto-pull-images put there.
+teardown_ds() {
+  kubectl delete daemonset image-cleanup -n "$NAMESPACE" --ignore-not-found=true > /dev/null 2>&1
+  kubectl delete configmap image-cleanup-inuse -n kube-system --ignore-not-found=true > /dev/null 2>&1
+}
+trap teardown_ds EXIT
+trap 'echo ""; echo "Interrupted: removing the image-cleanup DaemonSet"; exit 130' INT TERM HUP
+# The pods also refuse to clean when started long after this run (a leftover restarted, a node rebooted).
+CREATED_EPOCH=$(date +%s)
+STALE_AFTER=7200
+
 CONFIGMAP_DATA=""
 for NODE in $NODES; do
   INUSE=$(get_inuse_imagetags_for_node $NODE)
@@ -578,6 +591,13 @@ cat <<DSEOF2
         - -c
         - |
           echo "=== Node: \$NODE_NAME ==="
+
+          # A pod started over ${STALE_AFTER}s after image-cleanup.sh made this DaemonSet is a leftover: clean nothing
+          if [ \$(( \$(date +%s) - ${CREATED_EPOCH} )) -gt ${STALE_AFTER} ]; then
+            echo "=== Stale image-cleanup DaemonSet (made \$(( (\$(date +%s) - ${CREATED_EPOCH}) / 3600 )) h ago): NOT cleaning \$NODE_NAME ==="
+            echo "    Remove it: kubectl delete ds image-cleanup -n kube-system; kubectl delete cm image-cleanup-inuse -n kube-system"
+            while true; do sleep 3600; done
+          fi
 
           KEEP_IMAGES_FULL="${KEEP_IMAGES_FULL}"
 
@@ -673,7 +693,8 @@ cat <<DSEOF2
           nsenter --mount=/proc/1/ns/mnt -- du -sh /var/lib/containerd
 
           echo "=== Cleanup complete on \$NODE_NAME ==="
-          sleep 3600
+          # wait here until image-cleanup.sh deletes the DaemonSet; never exit, or it would be restarted and clean again
+          while true; do sleep 3600; done
         env:
         - name: NODE_NAME
           valueFrom:

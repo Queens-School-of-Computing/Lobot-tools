@@ -374,3 +374,15 @@ def test_zero_gpu_limit_holds_no_gpus():
     r = checks.run(FakeProbe(pods=pods))
     assert not [f for f in r.findings if f.key.startswith("gpu:longpod")]
     assert r.facts["gpus"]["used"] == 0
+
+
+def test_leftover_image_cleanup_pod():
+    """image-cleanup's DaemonSet, left behind, re-ran an old cleanup hourly for 180 days (found 2026-12-01)."""
+    leftover = pod("image-cleanup-gkd9v", ns="kube-system", node_name="kickstart", created=60 * 24 * 180)
+    leftover["status"]["containerStatuses"][0]["restartCount"] = 4307
+    fresh = pod("image-pull-kickstart-1", ns="kube-system", node_name="kickstart", created=20)
+    done = pod("image-pull-gpu1-1", ns="kube-system", node_name="gpu1", phase="Succeeded", created=60 * 24 * 30)
+    r = checks.run(FakeProbe(pods=FakeProbe().pods + [leftover, fresh, done]))
+    f = next(f for f in r.findings if f.key == "leftover:image-cleanup-gkd9v")
+    assert f.sev == "warn" and "180 days" in f.text and "4307" in f.text and "kubectl delete ds image-cleanup" in f.text
+    assert not [k for k in keys(r) if "image-pull" in k]       # a fresh one is running; a finished one is harmless

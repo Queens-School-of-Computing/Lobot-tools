@@ -395,6 +395,30 @@ pods (e.g. long-running user sessions that haven't restarted yet).
 8. Collects logs from all pods and reports results
 9. Deletes the DaemonSet and ConfigMap on completion
 
+### A DaemonSet must never be left behind {#image-cleanup-leftover}
+
+A DaemonSet's pod is always restarted when it exits. So a cleanup DaemonSet left behind by an interrupted run
+keeps repeating that run's cleanup, with its old keep list, for as long as it exists. This happened: one left
+behind in June 2026 ran hourly on kickstart for 180 days (4307 restarts), deleting every nightly that
+auto-pull-images pulled there within the hour. Found and removed 2026-12-01. Three things now prevent it:
+
+- **The script always deletes it.** An exit handler removes the DaemonSet and ConfigMap however the run ends:
+  an error, Ctrl-C, or a dropped ssh session.
+- **A pod that starts late cleans nothing.** Each pod knows when the run made its DaemonSet. One started more than
+  2 hours later (a leftover being restarted, or a node rebooting) logs `Stale image-cleanup DaemonSet … NOT
+  cleaning` and waits.
+- **The pods don't exit.** After cleaning they wait until the script deletes them, instead of `sleep 3600` and
+  exiting, which made the DaemonSet start them again every hour.
+
+lobot-status also warns about any `image-cleanup-*` or `image-pull-*` pod still running after 2 hours (see
+[LOBOT-STATUS.md](LOBOT-STATUS.md)). To check by hand, and to remove a leftover:
+
+```bash
+kubectl get ds,pods,configmap -n kube-system | grep image-cleanup
+kubectl delete ds image-cleanup -n kube-system
+kubectl delete configmap image-cleanup-inuse -n kube-system
+```
+
 ### Node Pre-Flight Checks {#image-cleanup-preflight}
 
 Before generating the DaemonSet, the script checks every node in the target list:
@@ -637,6 +661,11 @@ To force a re-pull for a single node only:
 ```bash
 rm /opt/Lobot/tools/pull-digests/*20260313-nightly*___duotronic
 ```
+
+The cache records what auto-pull-images pulled, not what the node still has. If something deletes an image
+afterwards, the cache still says "already up to date" and it isn't pulled again. lobot-status notices that: it
+compares the nodes' own image lists with `auto-pull-images.conf` and warns when a node is missing an image it
+should have. Clear that node's cache files to have it pulled again.
 
 ### Deploy Stats {#deploy-stats}
 
