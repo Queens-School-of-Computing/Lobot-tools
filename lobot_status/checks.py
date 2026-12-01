@@ -397,7 +397,7 @@ def check_images(r: Result, nodes: list, probe: Probe) -> None:
     for img, where in info["missing"].items():
         r.add(f"img:{img}", "Images & certs", "warn",
               f"{img.split('/')[-1]} isn't on {', '.join(where)}, though auto-pull-images keeps it there "
-              f"(its pull failed? see /var/log/lobot/auto-pull-images*)", grace=C.IMAGE_GRACE_H * 60)
+              f"(its pull failed? see {C.CLUSTER_DIR}/logs/auto-pull-*.log)", grace=C.IMAGE_GRACE_H * 60)
 
 
 def check_certs(r: Result, now, probe: Probe) -> None:
