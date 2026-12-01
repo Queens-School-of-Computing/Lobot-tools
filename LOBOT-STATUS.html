@@ -160,7 +160,8 @@ a link to the report.</p>
 have gone.</p>
 <p>The open problems and the last 8 days of started/cleared are kept in <code>/var/lib/lobot-status/state.json</code>. The
 daily report's "Last 24 hours" comes from there.</p>
-<h2>Install (on lobot, and on lobot-dev for its own report)</h2>
+<h2>Install (on lobot)</h2>
+<p>lobot-status runs on the production cluster only. lobot-dev has no report on socdocs and no Zabbix template.</p>
 <p>It uses only the standard library (python3, kubectl, openssl, ssh), from <code>/opt/Lobot/tools</code>. It runs as
 <strong>croot</strong>, like proxy-fd-watchdog and lobot-tui: croot's kubectl, and croot's key for socdocs. The kubeadm
 certificates in <code>/etc/kubernetes/pki</code> are world-readable (only their private keys aren't, and those aren't needed);
@@ -173,15 +174,14 @@ cat ~/.ssh/socdocs-reports.pub
 ssh-keyscan newsocdocs.cs.queensu.ca &gt;&gt; ~/.ssh/known_hosts
 </code></pre>
 <p>On socdocs, as root, add one line to <code>/var/lib/reports/.ssh/authorized_keys</code>, with this server's address in
-<code>from="…"</code> and the report's name in <code>command="…"</code>: <code>lobot</code> for lobot, <code>lobot-dev</code> for lobot-dev. Each key
-can only send its own report. Use the one address <code>dig +short lobot.cs.queensu.ca</code> gives (lobot: 130.15.6.201),
+<code>from="…"</code> and the report's name, <code>lobot</code>, in <code>command="…"</code>. The key can only send that report. Use the one address <code>dig +short lobot.cs.queensu.ca</code> gives (lobot: 130.15.6.201),
 not <code>hostname -I</code>: that also lists Docker's and Kubernetes' addresses, separated by spaces, and sshd then
 matches none of them ("correct key but not from a permitted host" in socdocs' auth log). Several addresses
 would be separated by commas.</p>
 <pre><code>echo 'from="130.15.6.201",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
  &gt;&gt; /var/lib/reports/.ssh/authorized_keys
 </code></pre>
-<p>First, socdocs needs the <code>report-put</code> that knows <code>lobot</code> and <code>lobot-dev</code>. From your Mac (it installs qsc-socdocs'
+<p>First, socdocs needs the <code>report-put</code> that knows <code>lobot</code>. From your Mac (it installs qsc-socdocs'
 main from GitLab; no copying). <code>reports</code> installs report-put and the Reports page with the Lobot card; <code>lock</code>
 the menu page, whose Daily reports card names Lobot. (No comments on these lines: zsh passes them to ssh.)</p>
 <pre><code>ssh socdocs-deploy reports
@@ -224,7 +224,7 @@ journalctl -u lobot-status -n 30        # what the last run printed
 </li>
 </ol>
 <h2>Settings</h2>
-<p>The defaults suit lobot and lobot-dev. To change a setting, put <code>KEY=value</code> lines in <code>/etc/lobot-status.conf</code>,
+<p>The defaults suit lobot. To change a setting, put <code>KEY=value</code> lines in <code>/etc/lobot-status.conf</code>,
 or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for the service).</p>
 <table>
 <thead>
@@ -238,7 +238,7 @@ or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for t
 <tr>
 <td><code>REPORT_NAME</code></td>
 <td>the host's short name</td>
-<td><code>lobot</code> / <code>lobot-dev</code>: the report's title and mail subject (the key on socdocs decides where it's filed)</td>
+<td><code>lobot</code>: the report's title and mail subject (the key on socdocs decides where it's filed)</td>
 </tr>
 <tr>
 <td><code>PUBLIC_HOST</code></td>

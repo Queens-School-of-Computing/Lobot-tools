@@ -1,5 +1,5 @@
 """Settings for lobot-status. Each can be set in /etc/lobot-status.conf (KEY=value lines) or the environment
-(LOBOT_STATUS_<KEY>, which wins); the defaults suit lobot and lobot-dev as they are."""
+(LOBOT_STATUS_<KEY>, which wins); the defaults suit lobot as it is."""
 
 import os
 import shlex
@@ -43,7 +43,7 @@ SHORT = socket.gethostname().split(".")[0]
 
 # ── which cluster ──────────────────────────────────────────────────────────────
 # The report's name on socdocs (report-put NAME; the key there decides it, this is only for the subject and title)
-REPORT_NAME = setting("REPORT_NAME", SHORT)                     # lobot | lobot-dev
+REPORT_NAME = setting("REPORT_NAME", SHORT)                     # lobot
 PUBLIC_HOST = setting("PUBLIC_HOST", f"{SHORT}.cs.queensu.ca")  # where the hub and its certificate are
 CLUSTER_DIR = Path(os.environ.get("LOBOT_CLUSTER_DIR", "/opt/Lobot"))
 JHUB_NS = setting("JHUB_NAMESPACE", "jhub")

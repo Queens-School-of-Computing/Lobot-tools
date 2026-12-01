@@ -72,7 +72,9 @@ have gone.
 The open problems and the last 8 days of started/cleared are kept in `/var/lib/lobot-status/state.json`. The
 daily report's "Last 24 hours" comes from there.
 
-## Install (on lobot, and on lobot-dev for its own report)
+## Install (on lobot)
+
+lobot-status runs on the production cluster only. lobot-dev has no report on socdocs and no Zabbix template.
 
 It uses only the standard library (python3, kubectl, openssl, ssh), from `/opt/Lobot/tools`. It runs as
 **croot**, like proxy-fd-watchdog and lobot-tui: croot's kubectl, and croot's key for socdocs. The kubeadm
@@ -86,8 +88,7 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
         ssh-keyscan newsocdocs.cs.queensu.ca >> ~/.ssh/known_hosts
 
     On socdocs, as root, add one line to `/var/lib/reports/.ssh/authorized_keys`, with this server's address in
-    `from="…"` and the report's name in `command="…"`: `lobot` for lobot, `lobot-dev` for lobot-dev. Each key
-    can only send its own report. Use the one address `dig +short lobot.cs.queensu.ca` gives (lobot: 130.15.6.201),
+    `from="…"` and the report's name, `lobot`, in `command="…"`. The key can only send that report. Use the one address `dig +short lobot.cs.queensu.ca` gives (lobot: 130.15.6.201),
     not `hostname -I`: that also lists Docker's and Kubernetes' addresses, separated by spaces, and sshd then
     matches none of them ("correct key but not from a permitted host" in socdocs' auth log). Several addresses
     would be separated by commas.
@@ -95,7 +96,7 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
         echo 'from="130.15.6.201",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
          >> /var/lib/reports/.ssh/authorized_keys
 
-    First, socdocs needs the `report-put` that knows `lobot` and `lobot-dev`. From your Mac (it installs qsc-socdocs'
+    First, socdocs needs the `report-put` that knows `lobot`. From your Mac (it installs qsc-socdocs'
     main from GitLab; no copying). `reports` installs report-put and the Reports page with the Lobot card; `lock`
     the menu page, whose Daily reports card names Lobot. (No comments on these lines: zsh passes them to ssh.)
 
@@ -137,12 +138,12 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
 
 ## Settings
 
-The defaults suit lobot and lobot-dev. To change a setting, put `KEY=value` lines in `/etc/lobot-status.conf`,
+The defaults suit lobot. To change a setting, put `KEY=value` lines in `/etc/lobot-status.conf`,
 or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 
 | Key | Default | |
 |---|---|---|
-| `REPORT_NAME` | the host's short name | `lobot` / `lobot-dev`: the report's title and mail subject (the key on socdocs decides where it's filed) |
+| `REPORT_NAME` | the host's short name | `lobot`: the report's title and mail subject (the key on socdocs decides where it's filed) |
 | `PUBLIC_HOST` | `<short name>.cs.queensu.ca` | where the hub and its certificate are checked |
 | `PUBLISH` | `reports@newsocdocs.cs.queensu.ca` | `none`: don't send the report |
 | `PUBLISH_KEY` | `~/.ssh/socdocs-reports` (croot's) | |

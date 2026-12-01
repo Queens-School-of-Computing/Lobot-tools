@@ -1,5 +1,5 @@
 # Oneshot service run by lobot-status.timer: the GPU cluster's hourly status (see LOBOT-STATUS.md).
-# Install alongside lobot-status.timer, on the control plane (lobot, and lobot-dev for its own report).
+# Install alongside lobot-status.timer, on lobot's control plane (production only; not lobot-dev).
 #
 # As croot, like proxy-fd-watchdog and lobot-tui: its kubectl (~/.kube/config), its key for socdocs
 # (~/.ssh/socdocs-reports). The kubeadm certificates in /etc/kubernetes/pki are world-readable (only the keys
