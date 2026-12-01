@@ -329,3 +329,19 @@ def test_main_run_writes_state_and_zabbix(tmp_path, monkeypatch):
     assert M.main(["--daily"]) == 0
     assert len(sent) == 1                       # nothing new: no second mail
     assert not published[1].startswith("--partial")
+
+
+def test_untagged_images_have_null_names():
+    """Kubernetes lists untagged images with "names": null (found on lobot, 2026-12-01)."""
+    n = node("gpu1", 4, images=(IMG_A, IMG_B))
+    n["status"]["images"].append({"names": None, "sizeBytes": 123})
+    r = checks.run(FakeProbe(nodes=[n]))
+    assert not r.facts["images"]["missing"] and not r.facts.get("errors")
+
+
+def test_a_bug_in_one_check_doesnt_stop_the_others(monkeypatch):
+    monkeypatch.setattr(checks, "check_longhorn", lambda *a: 1 / 0)
+    r = checks.run(FakeProbe())
+    assert "check:Longhorn" in keys(r, "warn")
+    assert "ZeroDivisionError" in r.facts["errors"][0]
+    assert r.facts["hub"]["users_active"] == 1 and r.facts["certs"]["tls_days"] == 60.0   # the rest still ran

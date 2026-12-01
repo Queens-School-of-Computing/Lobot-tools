@@ -101,15 +101,22 @@ def run(probe: Probe | None = None) -> Result:
         pods = probe.kube("pods", "--all-namespaces")["items"]
     except ProbeError as ex:
         r.couldnt("pods", ex)
+    # Each group on its own: a surprise in what one reads (a field the cluster sends as null, say) shows in the
+    # report as "couldn't check", and the rest still runs.
+    groups = []
     if nodes is not None:
-        check_nodes(r, now, nodes, pods or [])
+        groups.append(("nodes and GPUs", lambda: check_nodes(r, now, nodes, pods or [])))
     if pods is not None:
-        check_hub(r, now, pods, probe)
-        check_pods(r, now, pods)
-    check_longhorn(r, now, probe)
+        groups += [("JupyterHub", lambda: check_hub(r, now, pods, probe)), ("pods", lambda: check_pods(r, now, pods))]
+    groups.append(("Longhorn", lambda: check_longhorn(r, now, probe)))
     if nodes is not None:
-        check_images(r, nodes, probe)
-    check_certs(r, now, probe)
+        groups.append(("images", lambda: check_images(r, nodes, probe)))
+    groups.append(("certificates", lambda: check_certs(r, now, probe)))
+    for what, fn in groups:
+        try:
+            fn()
+        except Exception as ex:  # noqa: BLE001
+            r.couldnt(what, RuntimeError(f"lobot-status bug: {type(ex).__name__}: {ex}"))
     r.findings.sort(key=lambda f: (SEV_ORDER[f.sev], AREAS.index(f.area), f.key))
     return r
 
@@ -361,7 +368,7 @@ def check_images(r: Result, nodes: list, probe: Probe) -> None:
                 or "node-role.kubernetes.io/control-plane" in labels:
             continue
         imgs = st.get("images", []) or []
-        have = {_norm_image(x) for i in imgs for x in i.get("names", [])}
+        have = {_norm_image(x) for i in imgs for x in (i.get("names") or [])}   # untagged images: names is null
         for img in offered:
             if img not in have and len(imgs) < KUBELET_IMAGE_CAP:
                 info["missing"].setdefault(img, []).append(n["metadata"]["name"])
