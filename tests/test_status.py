@@ -386,3 +386,19 @@ def test_leftover_image_cleanup_pod():
     f = next(f for f in r.findings if f.key == "leftover:image-cleanup-gkd9v")
     assert f.sev == "warn" and "180 days" in f.text and "4307" in f.text and "kubectl delete ds image-cleanup" in f.text
     assert not [k for k in keys(r) if "image-pull" in k]       # a fresh one is running; a finished one is harmless
+
+
+def test_publish_passes_options_to_report_put_not_ssh(monkeypatch, tmp_path):
+    """ssh read "--partial …" as its own option (found on lobot, 2026-12-01): "--" must come before the host."""
+    from lobot_status import qsc_theme
+    key = tmp_path / "key"
+    key.write_text("x")
+    seen = {}
+
+    class Done:
+        returncode, stderr = 0, b""
+
+    monkeypatch.setattr(qsc_theme.subprocess, "run", lambda argv, **kw: seen.update(argv=argv) or Done())
+    assert qsc_theme.publish("--partial [ATTN] lobot status", "<!doctype html>", "reports@socdocs", str(key)) == ""
+    argv = seen["argv"]
+    assert argv[argv.index("reports@socdocs") - 1] == "--" and argv[-1] == "--partial [ATTN] lobot status"

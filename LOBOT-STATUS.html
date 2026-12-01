@@ -174,8 +174,11 @@ ssh-keyscan newsocdocs.cs.queensu.ca &gt;&gt; ~/.ssh/known_hosts
 </code></pre>
 <p>On socdocs, as root, add one line to <code>/var/lib/reports/.ssh/authorized_keys</code>, with this server's address in
 <code>from="…"</code> and the report's name in <code>command="…"</code>: <code>lobot</code> for lobot, <code>lobot-dev</code> for lobot-dev. Each key
-can only send its own report:</p>
-<pre><code>echo 'from="&lt;lobot's IP&gt;",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
+can only send its own report. Use the one address <code>dig +short lobot.cs.queensu.ca</code> gives (lobot: 130.15.6.201),
+not <code>hostname -I</code>: that also lists Docker's and Kubernetes' addresses, separated by spaces, and sshd then
+matches none of them ("correct key but not from a permitted host" in socdocs' auth log). Several addresses
+would be separated by commas.</p>
+<pre><code>echo 'from="130.15.6.201",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
  &gt;&gt; /var/lib/reports/.ssh/authorized_keys
 </code></pre>
 <p>First, socdocs needs the <code>report-put</code> that knows <code>lobot</code> and <code>lobot-dev</code>. From your Mac (it installs qsc-socdocs'
@@ -186,6 +189,10 @@ ssh socdocs-deploy lock
 </code></pre>
 <p>The GPU cluster page's Status report card (<code>web/gpu_cluster.html</code>) isn't a deploy piece: copy it over and
 <code>install</code> it by hand, as in qsc-socdocs' README.</p>
+<p>Check the key from the control plane, as croot (<code>--</code> stops ssh taking <code>--partial</code> as its own option); it
+answers <code>ok lobot partial</code>:</p>
+<pre><code>printf '&lt;!doctype html&gt;&lt;p&gt;key test&lt;/p&gt;\n' | ssh -i ~/.ssh/socdocs-reports -o BatchMode=yes -o IdentitiesOnly=yes -- reports@newsocdocs.cs.queensu.ca '--partial key test'
+</code></pre>
 </li>
 <li>
 <p><strong>Try it</strong> as croot, changing nothing and sending nothing (the second line writes the report to look at):</p>

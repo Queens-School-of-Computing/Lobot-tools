@@ -3,7 +3,8 @@ the socdocs publisher. Inline styles and tables only, so it renders in Outlook, 
 dark mode.
 
 A copy of qsc-dns's tui/dns_mail.py (itself a copy of qsc-kea-dhcp's tui/kea_mail.py): the building blocks,
-send() and publish(), unchanged; only dns-alert's part is left out. Keep it in step when the theme changes, so
+send() and publish(), unchanged but for one thing: publish() puts "--" before the host, because ssh takes a command
+starting with "--" (lobot-status's hourly "--partial …") as its own option. Only dns-alert's part is left out. Keep it in step when the theme changes, so
 lobot-status's report looks like the others on socdocs' Reports page.
 """
 from __future__ import annotations
@@ -218,7 +219,7 @@ def publish(subject: str, html_body: str, target: str, key: str) -> str:
         return f"not published: no key {key}"
     try:
         p = subprocess.run(["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-                            "-o", "IdentitiesOnly=yes", target, subject.replace("\n", " ")],
+                            "-o", "IdentitiesOnly=yes", "--", target, subject.replace("\n", " ")],
                            input=html_body.encode(), capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as ex:
         return f"not published: {ex}"

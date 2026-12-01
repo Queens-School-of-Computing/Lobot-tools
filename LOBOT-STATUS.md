@@ -87,9 +87,12 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
 
     On socdocs, as root, add one line to `/var/lib/reports/.ssh/authorized_keys`, with this server's address in
     `from="…"` and the report's name in `command="…"`: `lobot` for lobot, `lobot-dev` for lobot-dev. Each key
-    can only send its own report:
+    can only send its own report. Use the one address `dig +short lobot.cs.queensu.ca` gives (lobot: 130.15.6.201),
+    not `hostname -I`: that also lists Docker's and Kubernetes' addresses, separated by spaces, and sshd then
+    matches none of them ("correct key but not from a permitted host" in socdocs' auth log). Several addresses
+    would be separated by commas.
 
-        echo 'from="<lobot's IP>",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
+        echo 'from="130.15.6.201",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
          >> /var/lib/reports/.ssh/authorized_keys
 
     First, socdocs needs the `report-put` that knows `lobot` and `lobot-dev`. From your Mac (it installs qsc-socdocs'
@@ -101,6 +104,11 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
 
     The GPU cluster page's Status report card (`web/gpu_cluster.html`) isn't a deploy piece: copy it over and
     `install` it by hand, as in qsc-socdocs' README.
+
+    Check the key from the control plane, as croot (`--` stops ssh taking `--partial` as its own option); it
+    answers `ok lobot partial`:
+
+        printf '<!doctype html><p>key test</p>\n' | ssh -i ~/.ssh/socdocs-reports -o BatchMode=yes -o IdentitiesOnly=yes -- reports@newsocdocs.cs.queensu.ca '--partial key test'
 
 2. **Try it** as croot, changing nothing and sending nothing (the second line writes the report to look at):
 
