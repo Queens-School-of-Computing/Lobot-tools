@@ -1,0 +1,395 @@
+"""The checks: what the cluster says, turned into findings (problems and notes) and the facts the report shows.
+
+Severity: "crit" and "warn" are problems, mailed when they start (once past their grace) and when they clear;
+"note" is shown in the report only. Zabbix already alerts on nodes Not Ready, node pressure and crash-looping pods
+(template "Kubernetes nodes by HTTP"); they're here too so the report is the whole picture.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from dataclasses import dataclass, field
+
+from . import config as C
+from .probe import Probe, ProbeError
+
+AREAS = ("JupyterHub", "GPUs", "Longhorn", "Images & certs", "Cluster")
+SEV_ORDER = {"crit": 0, "warn": 1, "note": 2}
+WAITING_BAD = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
+               "CreateContainerError", "InvalidImageName", "RunContainerError"}
+
+
+@dataclass
+class Finding:
+    key: str            # stable across runs: how a problem is recognised as the same one
+    area: str
+    sev: str            # crit | warn | note
+    text: str
+    grace: int = 0      # minutes it must last before it's mailed
+
+
+@dataclass
+class Result:
+    findings: list = field(default_factory=list)
+    facts: dict = field(default_factory=dict)
+
+    def add(self, key, area, sev, text, grace=0):
+        self.findings.append(Finding(key, area, sev, text, grace))
+
+    def couldnt(self, what: str, ex: Exception):
+        self.facts.setdefault("errors", []).append(f"{what}: {ex}")
+        self.add(f"check:{what}", "Cluster", "warn", f"Couldn't check {what}: {ex}", grace=60)
+
+
+def ts(s: str | None) -> dt.datetime | None:
+    if not s:
+        return None
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def ago(now: dt.datetime, then: dt.datetime | None) -> str:
+    if not then:
+        return "?"
+    m = int((now - then).total_seconds() // 60)
+    return f"{m} min" if m < 120 else f"{m // 60} h" if m < 2880 else f"{m // 1440} days"
+
+
+def gpu_requests(pod: dict) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for c in pod.get("spec", {}).get("containers", []):
+        res = c.get("resources", {})
+        for k, v in {**res.get("requests", {}), **res.get("limits", {})}.items():
+            if k.startswith("nvidia.com/"):
+                try:
+                    out[k] = out.get(k, 0) + int(v)   # the limit if set (GPUs: request = limit), per container
+                except ValueError:
+                    pass
+    return out
+
+
+def _cond(obj: dict, kind: str) -> str | None:
+    for c in obj.get("status", {}).get("conditions", []) or []:
+        if c.get("type") == kind:
+            return str(c.get("status"))
+    return None
+
+
+def _norm_image(name: str) -> str:
+    for p in ("docker.io/library/", "docker.io/"):
+        if name.startswith(p):
+            return name[len(p):]
+    return name
+
+
+# ── the checks ──────────────────────────────────────────────────────────────────
+
+def run(probe: Probe | None = None) -> Result:
+    probe = probe or Probe()
+    r = Result()
+    now = probe.now()
+    r.facts.update(generated=now.isoformat(timespec="seconds"), cluster=C.REPORT_NAME, host=C.PUBLIC_HOST)
+    nodes = pods = None
+    try:
+        nodes = probe.kube("nodes")["items"]
+    except ProbeError as ex:
+        r.couldnt("nodes", ex)
+    try:
+        pods = probe.kube("pods", "--all-namespaces")["items"]
+    except ProbeError as ex:
+        r.couldnt("pods", ex)
+    if nodes is not None:
+        check_nodes(r, now, nodes, pods or [])
+    if pods is not None:
+        check_hub(r, now, pods, probe)
+        check_pods(r, now, pods)
+    check_longhorn(r, now, probe)
+    if nodes is not None:
+        check_images(r, nodes, probe)
+    check_certs(r, now, probe)
+    r.findings.sort(key=lambda f: (SEV_ORDER[f.sev], AREAS.index(f.area), f.key))
+    return r
+
+
+def check_nodes(r: Result, now, nodes: list, pods: list) -> None:
+    used: dict[str, dict[str, int]] = {}
+    holders: dict[str, list] = {}
+    for p in pods:
+        node = p.get("spec", {}).get("nodeName")
+        if not node or p.get("status", {}).get("phase") not in ("Pending", "Running"):
+            continue
+        g = gpu_requests(p)
+        if g:
+            for k, v in g.items():
+                used.setdefault(node, {})[k] = used.get(node, {}).get(k, 0) + v
+            holders.setdefault(node, []).append(p)
+    rows = []
+    for n in nodes:
+        name = n["metadata"]["name"]
+        labels = n["metadata"].get("labels", {})
+        st = n.get("status", {})
+        alloc = {k: int(v) for k, v in st.get("allocatable", {}).items() if k.startswith("nvidia.com/") and v.isdigit()}
+        cap = {k: int(v) for k, v in st.get("capacity", {}).items() if k.startswith("nvidia.com/") and v.isdigit()}
+        is_gpu = any(cap.values()) or labels.get("nvidia.com/gpu.present") == "true"
+        ready = _cond(n, "Ready") == "True"
+        cordoned = bool(n.get("spec", {}).get("unschedulable"))
+        control = "node-role.kubernetes.io/control-plane" in labels
+        lab = labels.get("lab", "")
+        u = used.get(name, {})
+        detail = {k.split("/", 1)[1]: [u.get(k, 0), alloc.get(k, 0)] for k in sorted(set(alloc) | set(u)) if alloc.get(k) or u.get(k)}
+        rows.append({"name": name, "lab": C.LAB_NAMES.get(lab, lab), "ready": ready, "cordoned": cordoned,
+                     "control_plane": control, "gpu_node": is_gpu, "gpu": detail,
+                     "gpu_used": sum(u.values()), "gpu_total": sum(alloc.values()),
+                     "images": len(st.get("images", []) or [])})
+        if not ready:
+            r.add(f"node:{name}:notready", "Cluster", "crit", f"Node {name} is Not Ready", grace=10)
+        for cond in ("MemoryPressure", "DiskPressure", "PIDPressure"):
+            if _cond(n, cond) == "True":
+                r.add(f"node:{name}:{cond}", "Cluster", "warn", f"Node {name} has {cond}", grace=10)
+        if cordoned:
+            r.add(f"node:{name}:cordoned", "Cluster", "note", f"Node {name} is cordoned (no new servers)")
+        if is_gpu and ready and not any(alloc.values()):
+            r.add(f"gpu:{name}:none", "GPUs", "warn",
+                  f"{name} has GPUs but offers none to pods (NVIDIA device plugin / GPU operator?)", grace=30)
+        for p in holders.get(name, []):
+            start = ts(p.get("status", {}).get("startTime"))
+            if start and (now - start).days >= C.GPU_POD_LONG_DAYS:
+                pn = p["metadata"]["name"]
+                r.add(f"gpu:longpod:{p['metadata'].get('namespace')}/{pn}", "GPUs", "note",
+                      f"{pn} on {name} has held {sum(gpu_requests(p).values())} GPU(s) for {ago(now, start)}")
+    gpu_rows = [x for x in rows if x["gpu_node"]]
+    r.facts["nodes"] = rows
+    r.facts["gpus"] = {"used": sum(x["gpu_used"] for x in gpu_rows), "total": sum(x["gpu_total"] for x in gpu_rows),
+                       "nodes": len(gpu_rows),
+                       "nodes_out": sum(1 for x in gpu_rows if not x["ready"] or x["cordoned"])}
+
+
+def _waiting(p: dict) -> str:
+    for cs in (p.get("status", {}).get("initContainerStatuses") or []) + (p.get("status", {}).get("containerStatuses") or []):
+        w = (cs.get("state") or {}).get("waiting") or {}
+        if w.get("reason"):
+            return w["reason"] + (f": {w['message']}" if w.get("message") else "")
+    return ""
+
+
+def _pending_reason(p: dict) -> str:
+    for c in p.get("status", {}).get("conditions", []) or []:
+        if c.get("type") == "PodScheduled" and c.get("status") == "False":
+            return (c.get("reason") or "Unschedulable") + (f": {c['message']}" if c.get("message") else "")
+    return _waiting(p) or "Pending"
+
+
+def check_hub(r: Result, now, pods: list, probe: Probe) -> None:
+    jh = [p for p in pods if p["metadata"].get("namespace") == C.JHUB_NS]
+    comp = lambda p: p["metadata"].get("labels", {}).get("component", "")  # noqa: E731
+    hub = {"hub_ready": False, "proxy_ready": False, "proxy_fd": None, "proxy_rss_kb": None, "version": None}
+    for role in ("hub", "proxy"):
+        ps = [p for p in jh if comp(p) == role and p.get("status", {}).get("phase") != "Succeeded"]
+        ok = any(_cond(p, "Ready") == "True" for p in ps)
+        hub[f"{role}_ready"] = ok
+        if not ok:
+            why = (_waiting(ps[0]) or ps[0].get("status", {}).get("phase", "?")) if ps else "no pod"
+            r.add(f"hub:{role}:down", "JupyterHub", "crit", f"The {role} pod isn't ready ({why})", grace=10)
+        for p in ps:
+            for cs in p.get("status", {}).get("containerStatuses") or []:
+                end = ts(((cs.get("lastState") or {}).get("terminated") or {}).get("finishedAt"))
+                if end and (now - end).total_seconds() < 86400:
+                    hub[f"{role}_restarted"] = end.isoformat(timespec="minutes")
+                    extra = " (its open-file limit patch is gone: see PROXY-FD-WATCHDOG)" if role == "hub" else ""
+                    r.add(f"hub:{role}:restarted", "JupyterHub", "warn",
+                          f"The {role} pod restarted {ago(now, end)} ago{extra}")
+            if role == "proxy" and _cond(p, "Ready") == "True":
+                try:
+                    fd, rss = probe.proxy_usage(p["metadata"]["name"])
+                    hub["proxy_fd"], hub["proxy_rss_kb"] = fd, rss
+                    if fd >= C.PROXY_FD or rss >= C.PROXY_RSS_KB:
+                        r.add("hub:proxy:leak", "JupyterHub", "warn",
+                              f"The proxy is leaking: {fd} open files, {rss // 1024} MB (restart the proxy pod: "
+                              f"kubectl -n {C.JHUB_NS} delete pod {p['metadata']['name']})")
+                except ProbeError as ex:
+                    r.couldnt("the proxy's open files", ex)
+    try:
+        hub["version"] = probe.hub_api()
+    except ProbeError as ex:
+        r.add("hub:api", "JupyterHub", "crit", f"The hub doesn't answer: {ex}", grace=10)
+
+    users, starting = [], 0
+    for p in jh:
+        if comp(p) != "singleuser-server":
+            continue
+        md, st = p["metadata"], p.get("status", {})
+        user = md.get("annotations", {}).get("hub.jupyter.org/username") or md["name"].removeprefix("jupyter-")
+        start = ts(md.get("creationTimestamp"))
+        ready = _cond(p, "Ready") == "True"
+        users.append({"user": user, "node": p.get("spec", {}).get("nodeName") or "", "ready": ready,
+                      "gpus": sum(gpu_requests(p).values()), "since": md.get("creationTimestamp")})
+        if ready:
+            continue
+        starting += 1
+        mins = (now - start).total_seconds() / 60 if start else 0
+        why = _pending_reason(p) if st.get("phase") == "Pending" else _waiting(p) or st.get("phase", "?")
+        bad = any(b in why for b in WAITING_BAD)
+        if bad or mins >= C.SPAWN_STUCK_MIN:
+            r.add(f"spawn:{md['name']}", "JupyterHub", "warn",
+                  f"{user}'s server hasn't started after {ago(now, start)}: {why[:240]}")
+    hub["users_active"] = sum(1 for u in users if u["ready"])
+    hub["users_starting"] = starting
+    r.facts["hub"] = hub
+    r.facts["users"] = sorted(users, key=lambda u: u["user"])
+
+
+def check_pods(r: Result, now, pods: list) -> None:
+    """Pods other than users' servers that are stuck: crash-looping, can't pull, Pending or not ready too long."""
+    for p in pods:
+        md, st = p["metadata"], p.get("status", {})
+        if md.get("labels", {}).get("component") == "singleuser-server" or st.get("phase") in ("Succeeded", "Failed"):
+            continue
+        name = f"{md.get('namespace')}/{md['name']}"
+        start = ts(md.get("creationTimestamp"))
+        old = start and (now - start).total_seconds() / 60 >= C.POD_STUCK_MIN
+        w = _waiting(p)
+        if any(b in w for b in WAITING_BAD):
+            r.add(f"pod:{name}", "Cluster", "warn", f"Pod {name}: {w[:240]}", grace=10)
+        elif st.get("phase") == "Pending" and old:
+            r.add(f"pod:{name}", "Cluster", "warn", f"Pod {name} Pending for {ago(now, start)}: {_pending_reason(p)[:200]}")
+        elif st.get("phase") == "Running" and old and _cond(p, "Ready") == "False":
+            r.add(f"pod:{name}", "Cluster", "warn", f"Pod {name} running but not ready", grace=C.POD_STUCK_MIN)
+
+
+def _gb(x) -> float:
+    try:
+        return int(x) / 1e9
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def check_longhorn(r: Result, now, probe: Probe) -> None:
+    lh = {"volumes": 0, "attached": 0, "healthy": 0, "degraded": [], "faulted": [], "disks": [],
+          "last_backup": None, "backup_target": None}
+    r.facts["longhorn"] = lh
+    try:
+        vols = probe.kube("volumes.longhorn.io", "-n", C.LONGHORN_NS)["items"]
+    except ProbeError as ex:
+        r.couldnt("Longhorn volumes", ex)
+        vols = []
+    newest = None
+    for v in vols:
+        name, st = v["metadata"]["name"], v.get("status", {})
+        ks = st.get("kubernetesStatus") or {}
+        label = f"{ks.get('namespace')}/{ks.get('pvcName')}" if ks.get("pvcName") else name
+        lh["volumes"] += 1
+        state, rob = st.get("state", ""), st.get("robustness", "")
+        lh["attached"] += state == "attached"
+        lh["healthy"] += rob == "healthy"
+        if rob == "faulted":
+            lh["faulted"].append(label)
+            r.add(f"lh:vol:{name}:faulted", "Longhorn", "crit", f"Volume {label} is faulted (no healthy replica)")
+        elif rob == "degraded":
+            lh["degraded"].append(label)
+            r.add(f"lh:vol:{name}:degraded", "Longhorn", "warn",
+                  f"Volume {label} is degraded ({v.get('spec', {}).get('numberOfReplicas', '?')} replicas wanted)",
+                  grace=C.DEGRADED_GRACE_MIN)
+        elif state == "attached" and rob not in ("healthy", ""):
+            r.add(f"lh:vol:{name}:{rob}", "Longhorn", "warn", f"Volume {label} is attached but {rob}", grace=30)
+        b = ts(st.get("lastBackupAt"))
+        if b and (newest is None or b > newest):
+            newest = b
+    if newest:
+        lh["last_backup"] = newest.isoformat(timespec="minutes")
+        if (now - newest).total_seconds() / 3600 > C.BACKUP_MAX_AGE_H:
+            r.add("lh:backup:old", "Longhorn", "warn", f"No Longhorn backup for {ago(now, newest)} "
+                  f"(newest {newest:%Y-%m-%d %H:%M} UTC; expected within {C.BACKUP_MAX_AGE_H} h)")
+    elif vols:
+        r.add("lh:backup:none", "Longhorn", "note", "No volume has a Longhorn backup recorded")
+
+    try:
+        lnodes = probe.kube("nodes.longhorn.io", "-n", C.LONGHORN_NS)["items"]
+    except ProbeError as ex:
+        r.couldnt("Longhorn nodes", ex)
+        lnodes = []
+    for n in lnodes:
+        node = n["metadata"]["name"]
+        for cond in ("Ready", "Schedulable"):
+            if _cond(n, cond) == "False" and n.get("spec", {}).get("allowScheduling", True):
+                r.add(f"lh:node:{node}:{cond}", "Longhorn", "warn", f"Longhorn node {node} isn't {cond}", grace=10)
+        for disk, ds in (n.get("status", {}).get("diskStatus") or {}).items():
+            mx, av = _gb(ds.get("storageMaximum")), _gb(ds.get("storageAvailable"))
+            if not mx:
+                continue
+            pct = round(100 * (1 - av / mx))
+            lh["disks"].append({"node": node, "disk": disk, "used_pct": pct, "free_gb": round(av), "size_gb": round(mx)})
+            sev = "crit" if pct >= C.DISK_CRIT_PCT else "warn" if pct >= C.DISK_WARN_PCT else ""
+            if sev:
+                r.add(f"lh:disk:{node}:{disk}", "Longhorn", sev,
+                      f"Longhorn disk on {node} is {pct}% full ({round(av)} GB free of {round(mx)})", grace=30)
+    lh["disks"].sort(key=lambda d: -d["used_pct"])
+
+    if probe.has_kind("backuptargets.longhorn.io"):
+        try:
+            for t in probe.kube("backuptargets.longhorn.io", "-n", C.LONGHORN_NS)["items"]:
+                if not t.get("spec", {}).get("backupTargetURL"):
+                    continue
+                ok = bool(t.get("status", {}).get("available"))
+                lh["backup_target"] = "available" if ok else "unavailable"
+                if not ok:
+                    r.add(f"lh:target:{t['metadata']['name']}", "Longhorn", "warn",
+                          f"Longhorn's backup target {t['spec']['backupTargetURL']} is unavailable", grace=60)
+        except ProbeError as ex:
+            r.couldnt("Longhorn's backup target", ex)
+
+
+IMAGE_RE = re.compile(r'<option value="([a-z0-9][a-z0-9._/-]*/[a-z0-9._-]+:[A-Za-z0-9._-]+)"')
+KUBELET_IMAGE_CAP = 50   # kubelet lists at most this many images per node (nodeStatusMaxImages)
+
+
+def check_images(r: Result, nodes: list, probe: Probe) -> None:
+    info = {"offered": [], "missing": {}}
+    r.facts["images"] = info
+    try:
+        offered = list(dict.fromkeys(IMAGE_RE.findall(probe.runtime_setting())))
+    except ProbeError as ex:
+        r.couldnt("the spawn form's images", ex)
+        return
+    info["offered"] = offered
+    for n in nodes:
+        labels, st = n["metadata"].get("labels", {}), n.get("status", {})
+        is_gpu = any(int(v) for k, v in st.get("capacity", {}).items() if k.startswith("nvidia.com/") and v.isdigit())
+        if not is_gpu or n.get("spec", {}).get("unschedulable") or _cond(n, "Ready") != "True" \
+                or "node-role.kubernetes.io/control-plane" in labels:
+            continue
+        imgs = st.get("images", []) or []
+        have = {_norm_image(x) for i in imgs for x in i.get("names", [])}
+        for img in offered:
+            if img not in have and len(imgs) < KUBELET_IMAGE_CAP:
+                info["missing"].setdefault(img, []).append(n["metadata"]["name"])
+    for img, where in info["missing"].items():
+        r.add(f"img:{img}", "Images & certs", "warn",
+              f"{img.split('/')[-1]} (on the spawn form) isn't on {len(where)} GPU node(s): {', '.join(sorted(where))}",
+              grace=C.IMAGE_GRACE_H * 60)
+
+
+def check_certs(r: Result, now, probe: Probe) -> None:
+    certs = {"tls_end": None, "tls_days": None, "kube_first": None, "kube_end": None, "kube_days": None}
+    r.facts["certs"] = certs
+    try:
+        end = probe.tls_end()
+        days = (end - now).total_seconds() / 86400
+        certs.update(tls_end=end.isoformat(timespec="minutes"), tls_days=round(days, 1))
+        sev = "crit" if days < C.TLS_CRIT_DAYS else "warn" if days < C.TLS_WARN_DAYS else ""
+        if sev:
+            r.add("cert:tls", "Images & certs", sev, f"{C.PUBLIC_HOST}'s certificate runs out in {days:.0f} days "
+                  f"({end:%Y-%m-%d}): Certbot renewal isn't working")
+    except ProbeError as ex:
+        r.add("cert:tls", "Images & certs", "crit", f"{C.PUBLIC_HOST}'s certificate isn't valid: {ex}")
+    kc = probe.kube_certs()
+    if kc:
+        name, end = min(kc.items(), key=lambda x: x[1])
+        days = (end - now).total_seconds() / 86400
+        certs.update(kube_first=name, kube_end=end.isoformat(timespec="minutes"), kube_days=round(days, 1))
+        sev = "crit" if days < C.KUBE_CERT_CRIT_DAYS else "warn" if days < C.KUBE_CERT_WARN_DAYS else ""
+        if sev:
+            r.add("cert:kube", "Images & certs", sev, f"Kubernetes certificate {name} runs out in {days:.0f} days "
+                  f"({end:%Y-%m-%d}): kubeadm certs renew all, then restart the control-plane pods")

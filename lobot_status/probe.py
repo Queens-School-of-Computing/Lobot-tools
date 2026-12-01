@@ -1,0 +1,116 @@
+"""Probe: everything lobot-status reads from the cluster and the network, in one place (the tests replace it)."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import re
+import socket
+import ssl
+import subprocess
+import urllib.request
+
+from . import config as C
+
+
+class ProbeError(Exception):
+    pass
+
+
+def _cert_end(pem: bytes) -> dt.datetime:
+    p = subprocess.run(["openssl", "x509", "-noout", "-enddate"], input=pem, capture_output=True, timeout=10)
+    m = re.search(rb"notAfter=(.+)", p.stdout)
+    if p.returncode or not m:
+        raise ProbeError(p.stderr.decode(errors="replace").strip() or "openssl couldn't read it")
+    return dt.datetime.fromtimestamp(ssl.cert_time_to_seconds(m.group(1).decode().strip()), dt.timezone.utc)
+
+
+class Probe:
+    def now(self) -> dt.datetime:
+        return dt.datetime.now(dt.timezone.utc)
+
+    def kube(self, *args: str, timeout: int = 60) -> dict:
+        """kubectl get … -o json, parsed. ProbeError says why it failed."""
+        try:
+            p = subprocess.run([C.KUBECTL, "get", *args, "-o", "json"], capture_output=True, text=True,
+                               timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            raise ProbeError(str(ex)) from ex
+        if p.returncode:
+            raise ProbeError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else f"exit {p.returncode}")
+        try:
+            return json.loads(p.stdout)
+        except ValueError as ex:
+            raise ProbeError(f"not JSON: {ex}") from ex
+
+    def has_kind(self, kind: str) -> bool:
+        """Whether the cluster knows this resource (backuptargets.longhorn.io isn't in every Longhorn)."""
+        try:
+            p = subprocess.run([C.KUBECTL, "api-resources", "-o", "name"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return kind in p.stdout.split()
+
+    def proxy_usage(self, pod: str) -> tuple[int, int]:
+        """(open files, RSS in kB) of the proxy's process, as proxy-fd-watchdog reads them."""
+        try:
+            p = subprocess.run([C.KUBECTL, "-n", C.JHUB_NS, "exec", pod, "--", "sh", "-c",
+                                "ls /proc/1/fd | wc -l; grep VmRSS /proc/1/status"],
+                               capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            raise ProbeError(str(ex)) from ex
+        nums = re.findall(r"\d+", p.stdout)
+        if p.returncode or len(nums) < 2:
+            raise ProbeError(p.stderr.strip()[:200] or "no answer")
+        return int(nums[0]), int(nums[1])
+
+    def hub_api(self) -> str:
+        """The hub's version from https://HOST/hub/api (no sign-in needed); ProbeError if it doesn't answer."""
+        url = f"https://{C.PUBLIC_HOST}/hub/api"
+        try:
+            with urllib.request.urlopen(url, timeout=20) as r:
+                return str(json.loads(r.read(65536)).get("version", "?"))
+        except Exception as ex:  # noqa: BLE001  (any failure is the answer)
+            raise ProbeError(f"{url}: {ex}") from ex
+
+    def tls_end(self) -> dt.datetime:
+        """When the public certificate runs out. ProbeError (with ssl's reason) if it isn't valid now."""
+        ctx = ssl.create_default_context()
+        try:
+            with socket.create_connection((C.PUBLIC_HOST, 443), timeout=15) as s:
+                with ctx.wrap_socket(s, server_hostname=C.PUBLIC_HOST) as t:
+                    after = t.getpeercert()["notAfter"]
+        except (OSError, ssl.SSLError, KeyError) as ex:
+            raise ProbeError(str(ex)) from ex
+        return dt.datetime.fromtimestamp(ssl.cert_time_to_seconds(after), dt.timezone.utc)
+
+    def kube_certs(self) -> dict[str, dt.datetime]:
+        """The control plane's kubeadm certificates (pki/*.crt, etcd's, and those inside admin.conf and the other
+        kubeconfigs) and when each runs out. Empty when they can't be read (not root, or not a control plane)."""
+        out = {}
+        for f in sorted(list(C.KUBE_PKI.glob("*.crt")) + list(C.KUBE_PKI.glob("etcd/*.crt"))):
+            try:
+                out[str(f.relative_to(C.KUBE_PKI))] = _cert_end(f.read_bytes())
+            except (OSError, ProbeError):
+                continue
+        for f in sorted(C.KUBE_CONFS.glob("*.conf")):
+            try:
+                m = re.search(r"client-certificate-data:\s*(\S+)", f.read_text())
+                if m:
+                    out[f.name] = _cert_end(base64.b64decode(m.group(1)))
+            except (OSError, ValueError, ProbeError):
+                continue
+        return out
+
+    def runtime_setting(self) -> str:
+        """The spawn form's settings (which images it offers): GitHub first, as the hub reads it, else the copy in
+        the cluster folder."""
+        try:
+            with urllib.request.urlopen(C.RUNTIME_URL, timeout=20) as r:
+                return r.read(5_000_000).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            try:
+                return (C.CLUSTER_DIR / "runtime_setting.yaml").read_text()
+            except OSError as ex:
+                raise ProbeError(f"couldn't read the spawn form's images: {ex}") from ex

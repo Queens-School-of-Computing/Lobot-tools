@@ -13,6 +13,7 @@ A periodic health check for the JupyterHub `configurable-http-proxy` pod. It wat
 - If one pod can't be checked, the other is still checked, and the script exits non-zero
 - **Alert only — does not auto-restart the proxy or change any limits.** A human decides when to kill user-facing proxy traffic.
 - Runs every 2 hours via a systemd timer
+- **The proxy check is retired once lobot-status runs** (2026-12-01): while `lobot-status.timer` is active it's skipped, because lobot-status checks the proxy every hour with the same thresholds and mails once when the leak starts and once when it clears (see [LOBOT-STATUS.md](LOBOT-STATUS.md)). The hub check stays here. `PROXY_CHECK=always` in the environment runs it anyway.
 
 ---
 

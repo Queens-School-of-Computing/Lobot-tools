@@ -10,12 +10,14 @@ Originally developed for the [Queen's School of Computing](https://github.com/Qu
 |---|---|
 | `lobot_tui/` | Terminal UI for cluster administration (node status, image management, Helm upgrades) |
 | `lobot_collector/` | Daemon that collects resource usage and writes JSON for the status page |
+| `lobot_status/` | Hourly cluster status: report to socdocs, mail when a problem starts or clears, file for Zabbix |
 | `tests/` | Full test suite |
 | `image-pull.sh` / `image-cleanup.sh` | Node image management scripts |
 | `apply-config.sh` | Merges Helm config and applies it to the cluster |
 | `sync_groups.sh` | Syncs JupyterHub groups from an external source |
 | `lv-manage.sh` | Logical volume management helper |
 | `lobot-collector.service` | Systemd unit for the collector daemon |
+| `lobot-status.{service,timer}` | Systemd units for lobot-status (hourly) |
 
 ## Requirements
 
@@ -75,4 +77,5 @@ See [testing.md](testing.md) for details.
 - [cluster-setup.md](cluster-setup.md) — full cluster setup guide
 - [lobot-tui.md](lobot-tui.md) — TUI installation and usage
 - [IMAGE-MANAGEMENT.md](IMAGE-MANAGEMENT.md) — image pull/cleanup scripts
+- [LOBOT-STATUS.md](LOBOT-STATUS.md) — hourly status report, problem mail and Zabbix file
 - [testing.md](testing.md) — running the test suite locally

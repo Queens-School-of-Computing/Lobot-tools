@@ -127,10 +127,21 @@ EMAIL_ROWS=""
 # ------------------------------------------
 # Resolve the proxy pod dynamically -- its name changes on every
 # restart/reschedule, never hardcode it.
-PROXY_POD=$(kubectl -n "$NAMESPACE" get pod -l component=proxy \
-  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+#
+# Retired once lobot-status runs (2026-12-01): it checks the proxy every hour with the same thresholds and mails
+# once when the leak starts and once when it clears, instead of every 2 hours. While lobot-status.timer is active
+# this part is skipped; the hub check below stays (lobot-status doesn't do it). PROXY_CHECK=always keeps it.
+if [ "${PROXY_CHECK:-auto}" != "always" ] && systemctl is-active --quiet lobot-status.timer 2>/dev/null; then
+  echo "proxy check skipped: lobot-status.timer is active and checks the proxy (PROXY_CHECK=always to run it here)"
+  PROXY_POD=SKIP
+else
+  PROXY_POD=$(kubectl -n "$NAMESPACE" get pod -l component=proxy \
+    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+fi
 
-if [ -z "$PROXY_POD" ]; then
+if [ "$PROXY_POD" = "SKIP" ]; then
+  :
+elif [ -z "$PROXY_POD" ]; then
   echo "ERROR: could not resolve proxy pod via label selector component=proxy in namespace $NAMESPACE"
   ERRORS=$((ERRORS + 1))
 else

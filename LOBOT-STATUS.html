@@ -1,0 +1,431 @@
+<p>Every hour, on the control plane, lobot-status checks the parts of the cluster that Zabbix can't see:
+JupyterHub, the GPUs, Longhorn, and the images and certificates. It then does three things:</p>
+<ul>
+<li><strong>Report:</strong> sends a report to <strong>socdocs' Reports page</strong> (https://newsocdocs.cs.queensu.ca/inventory/reports/,
+  behind socdocs' sign-in, like the DNS, Kea, mail and Zabbix reports). The 07:05 run sends the whole day's report.
+  The other runs send a "so far today" one, which replaces the last.</li>
+<li><strong>Email:</strong> sends an email <strong>only when a problem starts or clears</strong>, never every hour. It goes to the same people
+  as proxy-fd-watchdog and image-pull.</li>
+<li><strong>Zabbix:</strong> writes <strong><code>/var/lib/lobot-status/zabbix.json</code></strong>. The Zabbix agent reads it (template "QSC Lobot
+  status", qsc-zabbix <code>changes/020</code>), so the problems appear on the QSC Operations dashboard and in the daily
+  digest. Zabbix also notices if lobot-status itself stops.</li>
+</ul>
+<p>Zabbix already alerts on nodes that are Not Ready, nodes under pressure, crash-looping pods and the control
+plane's Linux health (template "Kubernetes nodes by HTTP", qsc-zabbix <code>changes/005</code>). lobot-status shows those
+too, so its report gives the whole picture.</p>
+<h2>What it checks</h2>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Problem (mailed)</th>
+<th>Severity</th>
+<th>Grace</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>JupyterHub</td>
+<td>The hub doesn't answer at <code>https://&lt;host&gt;/hub/api</code></td>
+<td>critical</td>
+<td>10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>The hub or proxy pod isn't ready</td>
+<td>critical</td>
+<td>10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>The proxy is leaking: open files ≥ 20000 or memory ≥ 1.5 GB (proxy-fd-watchdog's thresholds; the watchdog skips its own proxy check while lobot-status.timer is active, and keeps its hub check)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>The hub or proxy pod restarted in the last 24 hours (a hub restart loses the open-file limit patch)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>A user's server hasn't started after 15 min, or is stuck pulling or crash-looping (with Kubernetes' reason, e.g. "Insufficient nvidia.com/gpu")</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td>GPUs</td>
+<td>A GPU node offers no GPUs to pods (NVIDIA device plugin or GPU operator broken)</td>
+<td>warning</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td>Longhorn</td>
+<td>A volume is faulted</td>
+<td>critical</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>A volume is degraded (normal for a while after a node reboot, while it rebuilds)</td>
+<td>warning</td>
+<td>60 min</td>
+</tr>
+<tr>
+<td></td>
+<td>A Longhorn disk is ≥ 80 % full (≥ 90 %: critical)</td>
+<td>warning</td>
+<td>30 min</td>
+</tr>
+<tr>
+<td></td>
+<td>A Longhorn node isn't Ready or Schedulable</td>
+<td>warning</td>
+<td>10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>No backup for 48 hours (the newest of all volumes), or the backup target is unavailable</td>
+<td>warning</td>
+<td>— / 60 min</td>
+</tr>
+<tr>
+<td>Images &amp; certs</td>
+<td>An image on the spawn form isn't on a schedulable GPU node</td>
+<td>warning</td>
+<td>6 h</td>
+</tr>
+<tr>
+<td></td>
+<td><code>lobot.cs.queensu.ca</code>'s certificate has under 20 days left (Certbot renews at 30, so renewal is failing); under 7 days, or invalid: critical</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td></td>
+<td>A kubeadm certificate (<code>/etc/kubernetes/pki</code>, <code>admin.conf</code> and the other kubeconfigs) runs out within 30 days (7: critical)</td>
+<td>warning</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Cluster</td>
+<td>A node is Not Ready (critical), or under memory, disk or PID pressure</td>
+<td></td>
+<td>10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>A system pod is crash-looping, can't pull, or has been Pending or not ready for 15 min</td>
+<td>warning</td>
+<td>10 min</td>
+</tr>
+<tr>
+<td></td>
+<td>A check couldn't run (kubectl failed, etc.)</td>
+<td>warning</td>
+<td>60 min</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Notes</strong> appear in the report but are never mailed. They cover cordoned nodes, pods that have held GPUs for over
+7 days (the idle culler stops servers after 72 hours idle, so these are in use), and volumes with no backup recorded.</p>
+<p>The report also shows:
+- the running servers (user, node, GPUs, when started);
+- GPUs in use against free on each node;
+- the fullest Longhorn disks;
+- which spawn-form images each node is missing;
+- how many days each certificate has left.</p>
+<p><strong>Images.</strong> The spawn form's images are read from <code>runtime_setting.yaml</code> on GitHub, the copy the hub uses (or
+<code>/opt/Lobot/runtime_setting.yaml</code> if GitHub doesn't answer). They're compared with each node's own list of images.
+The kubelet reports at most 50 images per node, so a node with 50 or more counts as "unknown", not "missing".</p>
+<h2>Mail: started and cleared</h2>
+<p>A problem is mailed once it has lasted its <strong>grace</strong>. A degraded volume that finishes rebuilding within an hour,
+or a new nightly image that <code>auto-pull-images</code> pulls within 6 hours, never sends an email. Each problem then sends
+one email when it starts and one when it clears. A warning that becomes critical (a disk going from 85 % to 92 %)
+is mailed again as "worse". One run sends one email, listing what's new, what cleared and what's still open, with
+a link to the report.</p>
+<p><strong>If a check couldn't run</strong> (kubectl timed out, say), nothing clears that run: its problems would only <em>seem</em> to
+have gone.</p>
+<p>The open problems and the last 8 days of started/cleared are kept in <code>/var/lib/lobot-status/state.json</code>. The
+daily report's "Last 24 hours" comes from there.</p>
+<h2>Install (on lobot, and on lobot-dev for its own report)</h2>
+<p>It uses only the standard library (python3, kubectl, openssl, ssh), from <code>/opt/Lobot/tools</code>. It runs as root
+because it reads the kubeadm certificates and sends with root's socdocs key, like the DNS and Kea reports.</p>
+<ol>
+<li>
+<p><strong>The key for socdocs.</strong> As root on the control plane:</p>
+<pre><code>ssh-keygen -t ed25519 -N '' -C 'lobot-status@lobot: report to socdocs' -f /root/.ssh/socdocs-reports
+cat /root/.ssh/socdocs-reports.pub
+ssh-keyscan newsocdocs.cs.queensu.ca &gt;&gt; /root/.ssh/known_hosts
+</code></pre>
+<p>On socdocs, as root, add one line to <code>/var/lib/reports/.ssh/authorized_keys</code>, with this server's address in
+<code>from="…"</code> and the report's name in <code>command="…"</code>: <code>lobot</code> for lobot, <code>lobot-dev</code> for lobot-dev. Each key
+can only send its own report:</p>
+<pre><code>echo 'from="&lt;lobot's IP&gt;",restrict,command="/usr/local/sbin/report-put lobot" ssh-ed25519 AAAA… lobot-status@lobot: report to socdocs' \
+ &gt;&gt; /var/lib/reports/.ssh/authorized_keys
+</code></pre>
+<p>socdocs must have the version of <code>report-put</code> that knows <code>lobot</code> and <code>lobot-dev</code> (qsc-socdocs
+<code>reports/install-reports</code>).</p>
+</li>
+<li>
+<p><strong>Try it</strong>, changing nothing and sending nothing:</p>
+<pre><code>cd /opt/Lobot/tools &amp;&amp; sudo python3 -m lobot_status --dry-run
+sudo python3 -m lobot_status --html &gt; /tmp/lobot-status.html     # the report, to look at
+</code></pre>
+</li>
+<li>
+<p><strong>Check the email and socdocs:</strong></p>
+<pre><code>cd /opt/Lobot/tools &amp;&amp; sudo python3 -m lobot_status --test-mail --hourly
+</code></pre>
+<p>This emails the open problems (or "all well") and puts a "so far today" report on the Reports page.</p>
+</li>
+<li>
+<p><strong>The timer:</strong></p>
+<pre><code>sudo cp /opt/Lobot/tools/lobot-status.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now lobot-status.timer
+systemctl list-timers lobot-status.timer
+journalctl -u lobot-status -n 30        # what the last run printed
+</code></pre>
+</li>
+<li>
+<p><strong>Zabbix</strong> (from a Mac with the qsc-zabbix repo): <code>changes/020_lobot_status.py</code>, then <code>--apply</code>. It makes the
+    template and links it to <code>lobot.cs.queensu.ca</code>. Its agent runs in a pod and reads the file through
+    <code>/hostfs/root</code>.</p>
+</li>
+</ol>
+<h2>Settings</h2>
+<p>The defaults suit lobot and lobot-dev. To change a setting, put <code>KEY=value</code> lines in <code>/etc/lobot-status.conf</code>,
+or set <code>LOBOT_STATUS_&lt;KEY&gt;</code> in the environment (a drop-in for the service).</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>REPORT_NAME</code></td>
+<td>the host's short name</td>
+<td><code>lobot</code> / <code>lobot-dev</code>: the report's title and mail subject (the key on socdocs decides where it's filed)</td>
+</tr>
+<tr>
+<td><code>PUBLIC_HOST</code></td>
+<td><code>&lt;short name&gt;.cs.queensu.ca</code></td>
+<td>where the hub and its certificate are checked</td>
+</tr>
+<tr>
+<td><code>PUBLISH</code></td>
+<td><code>reports@newsocdocs.cs.queensu.ca</code></td>
+<td><code>none</code>: don't send the report</td>
+</tr>
+<tr>
+<td><code>PUBLISH_KEY</code></td>
+<td><code>/root/.ssh/socdocs-reports</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>DAILY_HOUR</code></td>
+<td><code>7</code></td>
+<td>the run in this hour sends the whole day's report</td>
+</tr>
+<tr>
+<td><code>MAIL</code></td>
+<td><code>true</code></td>
+<td><code>false</code>: never mail</td>
+</tr>
+<tr>
+<td><code>MAIL_TO</code></td>
+<td><code>aaron.visser+lobot@queensu.ca,whb1+lobot@queensu.ca</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>MAIL_FROM</code></td>
+<td><code>&lt;short name&gt;+status@cs.queensu.ca</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>SMTP</code></td>
+<td><code>smtp://innovate.cs.queensu.ca:25</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>STATE_DIR</code></td>
+<td><code>/var/lib/lobot-status</code></td>
+<td>state.json, zabbix.json, run.lock</td>
+</tr>
+<tr>
+<td><code>PROXY_FD</code>, <code>PROXY_RSS_KB</code></td>
+<td><code>20000</code>, <code>1500000</code></td>
+<td>as proxy-fd-watchdog</td>
+</tr>
+<tr>
+<td><code>SPAWN_STUCK_MIN</code>, <code>POD_STUCK_MIN</code></td>
+<td><code>15</code>, <code>15</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>DISK_WARN_PCT</code>, <code>DISK_CRIT_PCT</code></td>
+<td><code>80</code>, <code>90</code></td>
+<td>Longhorn disks</td>
+</tr>
+<tr>
+<td><code>BACKUP_MAX_AGE_H</code></td>
+<td><code>48</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>DEGRADED_GRACE_MIN</code></td>
+<td><code>60</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>TLS_WARN_DAYS</code>, <code>TLS_CRIT_DAYS</code></td>
+<td><code>20</code>, <code>7</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>KUBE_CERT_WARN_DAYS</code>, <code>KUBE_CERT_CRIT_DAYS</code></td>
+<td><code>30</code>, <code>7</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>IMAGE_GRACE_H</code></td>
+<td><code>6</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>GPU_POD_LONG_DAYS</code></td>
+<td><code>7</code></td>
+<td>the note about pods holding GPUs</td>
+</tr>
+</tbody>
+</table>
+<h2>Commands</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>python3 -m lobot_status</code></td>
+<td>what the timer runs</td>
+</tr>
+<tr>
+<td><code>--dry-run</code></td>
+<td>the checks, and what would be mailed and sent; changes nothing</td>
+</tr>
+<tr>
+<td><code>--html</code></td>
+<td>print the report's HTML; changes nothing</td>
+</tr>
+<tr>
+<td><code>--daily</code> / <code>--hourly</code></td>
+<td>send the whole day's / a "so far today" report, whatever the hour</td>
+</tr>
+<tr>
+<td><code>--no-mail</code>, <code>--no-publish</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>--test-mail</code></td>
+<td>mail the open problems now (or an "all well" test)</td>
+</tr>
+</tbody>
+</table>
+<p>Exit status: 0, or 1 if the email, the report or the Zabbix file couldn't be sent or written. systemd then shows
+the run as failed, and the journal says why. Two runs never overlap (<code>run.lock</code>).</p>
+<h2>Zabbix: what the template reads</h2>
+<p><code>zabbix.json</code> holds numbers, with -1 meaning unknown. It counts only problems past their grace, the same ones
+that were mailed:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>meta.generated</code></td>
+<td>when it was written (Unix time): the template warns when it's over 2 hours old</td>
+</tr>
+<tr>
+<td><code>problems.crit</code>, <code>problems.warn</code>, <code>problems.list</code></td>
+<td>the open problems</td>
+</tr>
+<tr>
+<td><code>hub.up</code>, <code>hub.hub_ready</code>, <code>hub.proxy_ready</code>, <code>hub.proxy_fd</code>, <code>hub.proxy_rss_mb</code>, <code>hub.users_active</code>, <code>hub.users_stuck</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>gpus.used</code>, <code>gpus.total</code>, <code>gpus.nodes</code>, <code>gpus.nodes_out</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>longhorn.faulted</code>, <code>longhorn.degraded</code>, <code>longhorn.disk_max_pct</code>, <code>longhorn.backup_age_h</code>, <code>longhorn.target_ok</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>images.missing</code></td>
+<td>images missing past their grace</td>
+</tr>
+<tr>
+<td><code>certs.tls_days</code>, <code>certs.kube_days</code></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Zabbix's triggers are <strong>Average</strong> for critical problems and for lobot-status going quiet, and <strong>Warning</strong> for
+the rest. Following qsc-zabbix <code>changes/002</code>, they show on the dashboard and in the digest straight away. Zabbix
+emails an Average problem only if it stays unacknowledged for 24 hours, so lobot-status's own email stays the
+first one.</p>
+<h2>Files</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lobot_status/checks.py</code></td>
+<td>the checks</td>
+</tr>
+<tr>
+<td><code>lobot_status/probe.py</code></td>
+<td>everything it reads from the cluster and the network (the tests replace it)</td>
+</tr>
+<tr>
+<td><code>lobot_status/state.py</code></td>
+<td>started / cleared</td>
+</tr>
+<tr>
+<td><code>lobot_status/report.py</code></td>
+<td>the report, the email and zabbix.json</td>
+</tr>
+<tr>
+<td><code>lobot_status/qsc_theme.py</code></td>
+<td>the QSC report theme, the sender and the publisher: a copy of qsc-dns's <code>tui/dns_mail.py</code>; keep in step</td>
+</tr>
+<tr>
+<td><code>lobot_status/config.py</code></td>
+<td>settings</td>
+</tr>
+<tr>
+<td><code>lobot-status.service</code>, <code>lobot-status.timer</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>tests/test_status.py</code></td>
+<td>a made-up cluster; touches nothing real</td>
+</tr>
+</tbody>
+</table>

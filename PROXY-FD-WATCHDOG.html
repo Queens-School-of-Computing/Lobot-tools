@@ -9,6 +9,7 @@
 <li>If one pod can't be checked, the other is still checked, and the script exits non-zero</li>
 <li><strong>Alert only — does not auto-restart the proxy or change any limits.</strong> A human decides when to kill user-facing proxy traffic.</li>
 <li>Runs every 2 hours via a systemd timer</li>
+<li><strong>The proxy check is retired once lobot-status runs</strong> (2026-12-01): while <code>lobot-status.timer</code> is active it's skipped, because lobot-status checks the proxy every hour with the same thresholds and mails once when the leak starts and once when it clears (see LOBOT-STATUS). The hub check stays here. <code>PROXY_CHECK=always</code> in the environment runs it anyway.</li>
 </ul>
 <hr />
 
