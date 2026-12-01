@@ -166,9 +166,10 @@ can only send its own report:</p>
  &gt;&gt; /var/lib/reports/.ssh/authorized_keys
 </code></pre>
 <p>First, socdocs needs the <code>report-put</code> that knows <code>lobot</code> and <code>lobot-dev</code>. From your Mac (it installs qsc-socdocs'
-main from GitLab; no copying):</p>
-<pre><code>ssh socdocs-deploy reports      # report-put and the Reports page, with the Lobot card
-ssh socdocs-deploy lock         # the menu page (its Daily reports card names Lobot)
+main from GitLab; no copying). <code>reports</code> installs report-put and the Reports page with the Lobot card; <code>lock</code>
+the menu page, whose Daily reports card names Lobot. (No comments on these lines: zsh passes them to ssh.)</p>
+<pre><code>ssh socdocs-deploy reports
+ssh socdocs-deploy lock
 </code></pre>
 <p>The GPU cluster page's Status report card (<code>web/gpu_cluster.html</code>) isn't a deploy piece: copy it over and
 <code>install</code> it by hand, as in qsc-socdocs' README.</p>

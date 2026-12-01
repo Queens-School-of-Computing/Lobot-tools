@@ -85,10 +85,11 @@ because it reads the kubeadm certificates and sends with root's socdocs key, lik
          >> /var/lib/reports/.ssh/authorized_keys
 
     First, socdocs needs the `report-put` that knows `lobot` and `lobot-dev`. From your Mac (it installs qsc-socdocs'
-    main from GitLab; no copying):
+    main from GitLab; no copying). `reports` installs report-put and the Reports page with the Lobot card; `lock`
+    the menu page, whose Daily reports card names Lobot. (No comments on these lines: zsh passes them to ssh.)
 
-        ssh socdocs-deploy reports      # report-put and the Reports page, with the Lobot card
-        ssh socdocs-deploy lock         # the menu page (its Daily reports card names Lobot)
+        ssh socdocs-deploy reports
+        ssh socdocs-deploy lock
 
     The GPU cluster page's Status report card (`web/gpu_cluster.html`) isn't a deploy piece: copy it over and
     `install` it by hand, as in qsc-socdocs' README.
