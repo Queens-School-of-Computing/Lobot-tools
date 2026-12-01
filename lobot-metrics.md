@@ -172,16 +172,32 @@ All commands are run via the launcher:
 
 | Column | Description |
 |--------|-------------|
-| Hours | Total session wall-clock hours |
-| CPU-core-hrs | Requested CPU cores × session hours |
-| RAM-GB-hrs | Requested RAM (GB) × session hours |
-| GPU-hrs | Requested GPUs × session hours |
-| Peak CPU | Sum of each user's largest CPU request in the period |
-| Peak RAM GB | Sum of each user's largest RAM request in the period |
-| Peak GPU | Sum of each user's largest GPU request in the period |
-| Avg PVC GB | Largest home directory PVC seen for the user in the period |
+| Hours | Session wall-clock hours inside the month |
+| CPU-core-hrs | Requested CPU cores × hours inside the month |
+| RAM-GB-hrs | Requested RAM (GB) × hours inside the month |
+| GPU-hrs | Requested GPUs × hours inside the month |
+| Still running | (by user) sessions still open at the month's end, counted up to then |
+| Largest CPU / RAM / GPU req | (by user) the user's largest single server request in the month |
+| Peak CPU / RAM GB / GPUs in use | (by lab) the most requested at one time on the lab's nodes, from the 15-minute snapshots |
+| Avg PVC GB | The home volume's average size over the month (see Storage below) |
 
-Only sessions that both started **and** ended within the month are counted. Sessions still running at report time are excluded.
+The billing-group table has no peak columns. Adding up each user's own largest request (as it used to) gives a
+"peak" nobody ever used at once, and a group defined by users has no snapshots of its own.
+
+**How a month is counted (since 2026-12).** Each session counts for the part of it **inside** the month. One that
+started in October and ended on 5 November counts from 1 November to the 5th. One still running at the month's end
+counts up to the end, and the rest goes in the next month. No hour is counted twice, and none is missed. Months run
+midnight to midnight in `LOBOT_TIMEZONE` (America/Toronto), not UTC.
+
+Before 2026-12 only sessions that both started **and** ended within the month were counted, so any session spanning a
+month boundary was never billed, including every long-running server. Reports for earlier months are now worked out
+the new way from the same recorded sessions. Re-send one with `send-digest --month YYYY-MM`.
+
+**Storage.** Every 15 minutes the daemon records every user's home volume (`claim-*` in `jhub`, whether or not they
+have a server running). A month's figure is its average over that month's snapshots: a 200 GB volume that existed
+for half the month counts as 100. Months before those snapshots began (before 2026-12) fall back to the largest
+home volume among the user's sessions in the month, and the digest says so. Users who ran no server those months
+aren't listed.
 
 ### `sessions` — Inspect recorded sessions
 
@@ -277,7 +293,7 @@ Requires at least one 15-minute snapshot cycle in the period. If the daemon was 
 ./lobot-metrics.sh send-digest --month 2026-05 --group bamlab --all-heatmap
 ```
 
-The digest is an HTML email with compute and storage tables for all three groupings (billing group, lab, user) and GitHub-style utilization heatmaps. By default the heatmaps cover all labs combined. Use `--lab` or `--group` to scope the heatmap to a specific lab or billing group — useful when sending targeted digests to a professor or department. Add `--all-heatmap` to include the all-labs section alongside the filtered one. The email auto-switches between light and dark colour schemes based on the recipient's mail client preference.
+The digest is an HTML email with compute and storage tables for all three groupings (billing group, lab, user) and GitHub-style utilization heatmaps. By default the heatmaps cover all labs combined. Use `--lab` or `--group` to scope the heatmap to a specific lab or billing group — useful when sending targeted digests to a professor or department. Add `--all-heatmap` to include the all-labs section alongside the filtered one. It's in the QSC report theme (the same look as lobot-status and socdocs' reports), with a plain-text part holding the same tables. If it can't be sent, `send-digest` exits 1, so the timer's run shows as failed (`systemctl status lobot-metrics-digest`) instead of looking fine while nothing arrived. lobot-status warns if the daemon stops recording (no snapshot for 45 minutes).
 
 ### `daemon` — Start the recorder (called by systemd)
 
@@ -315,11 +331,11 @@ If the collector is unreachable, the daemon retries with exponential backoff fro
 
 ### Periodic snapshots
 
-Every 15 minutes the daemon writes one snapshot row per lab (resource utilisation), per node (allocation), and per Longhorn disk. These are used for historical cluster capacity analysis but are not currently surfaced in the CLI reports.
+Every 15 minutes the daemon writes one snapshot row per lab (resource utilisation), per node (allocation), per Longhorn disk, and per user home volume. The per-lab rows give the reports' "peak in use" and the heatmaps. The volume rows give storage.
 
 ### PVC storage
 
-Home directory size is captured once when each pod appears, not polled. The value stored is the `spec.resources.requests.storage` field from the PVC `claim-<username>` in the `jhub` namespace. Reports show the largest PVC seen for each user in the period.
+Every user's home volume (`claim-*` in `jhub`) is snapshotted every 15 minutes into `pvc_snapshots`: the user (the `hub.jupyter.org/username` label, as sessions have it), its name, size and storage class. A month's storage is each volume's average over the month's snapshots, counting 0 while it didn't exist. The size is also still captured on the session row when a pod appears. That is the fallback for months before the snapshots began.
 
 ---
 

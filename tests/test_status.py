@@ -77,6 +77,7 @@ class FakeProbe:
         self.hubfd = kw.get("hubfd", (7, 13, 4096))
         self.dockerhub = kw.get("dockerhub")          # image -> (digest, pushed); None: every tag pushed 2 h ago
         self.cache = kw.get("cache", {})
+        self.metrics = kw.get("metrics", "fresh")     # "fresh": 10 minutes before the (fake) now
         self.proxy = kw.get("proxy", (150, 64000))
         self.hub = kw.get("hub", "5.2.1")
         self.tls = kw.get("tls", NOW + dt.timedelta(days=60))
@@ -122,6 +123,13 @@ class FakeProbe:
             raise ProbeError("DockerHub: 404")
         digest, pushed = self.dockerhub[image]
         return {"digest": digest, "last_updated": pushed}
+
+    def metrics_latest(self):
+        if self.metrics == "fresh":
+            return self.now() - dt.timedelta(minutes=10)
+        if isinstance(self.metrics, Exception):
+            raise self.metrics
+        return self.metrics
 
     def pull_cache(self):
         return self.cache
@@ -484,3 +492,11 @@ def test_qsc_mail_log_and_notice():
     assert "kickstart: pull failed" in h and "&lt;script&gt;" in h and "<script>" not in h
     n = qsc_mail.notice_mail("JupyterHub image updated", ["Ready to use."], ["repo/img:tag"])
     assert "Ready to use." in n and "repo/img:tag" in n
+
+
+def test_metrics_daemon_stopped():
+    assert "metrics:stale" not in keys(checks.run(FakeProbe()))
+    r = checks.run(FakeProbe(metrics=NOW - dt.timedelta(hours=3)))
+    f = next(f for f in r.findings if f.key == "metrics:stale")
+    assert f.sev == "warn" and "billing" in f.text
+    assert "metrics:stale" not in keys(checks.run(FakeProbe(metrics=None)))     # not installed: nothing to say

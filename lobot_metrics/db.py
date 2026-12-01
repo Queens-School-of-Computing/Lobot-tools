@@ -479,3 +479,82 @@ def query_heatmap(
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+# ── Billing by overlap (2026-12) ───────────────────────────────────────────────
+# A session is billed, in each period, for the part of it inside that period: one that started last month and is
+# still running counts here up to the period's end (or now). Before this, only sessions that started AND ended in
+# the month counted, so any session spanning a month boundary was never billed.
+
+def query_sessions_overlapping(
+    conn: sqlite3.Connection,
+    start_iso: str,
+    end_iso: str,
+) -> list[dict]:
+    """Every session that overlaps [start_iso, end_iso): started before its end, and still open or ended after its
+    start. (Loose by text comparison; the caller works out the exact overlap.)"""
+    rows = conn.execute(
+        "SELECT * FROM sessions WHERE start_time < ? AND (end_time IS NULL OR end_time > ?) ORDER BY start_time",
+        (end_iso, start_iso),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def insert_pvc_snapshot(
+    conn: sqlite3.Connection,
+    timestamp: str,
+    username: str,
+    pvc_name: str,
+    capacity_gb: float,
+    storage_class: Optional[str] = None,
+    namespace: str = "jhub",
+) -> None:
+    conn.execute(
+        "INSERT INTO pvc_snapshots (timestamp, username, pvc_name, namespace, capacity_gb, storage_class) "
+        "VALUES (?,?,?,?,?,?)",
+        (timestamp, username, pvc_name, namespace, capacity_gb, storage_class),
+    )
+
+
+def query_pvc_average(
+    conn: sqlite3.Connection,
+    start_iso: str,
+    end_iso: str,
+) -> tuple[int, list[dict]]:
+    """(how many PVC snapshots were taken in the period, per (username, pvc_name): the sum of its capacity over
+    them). The caller divides by the count, so a PVC that existed for half the period averages half its size."""
+    n = conn.execute(
+        "SELECT COUNT(DISTINCT timestamp) FROM pvc_snapshots WHERE timestamp >= ? AND timestamp < ?",
+        (start_iso, end_iso),
+    ).fetchone()[0]
+    rows = conn.execute(
+        """
+        SELECT username, pvc_name, SUM(capacity_gb) AS gb_sum, MAX(capacity_gb) AS gb_max
+        FROM pvc_snapshots WHERE timestamp >= ? AND timestamp < ?
+        GROUP BY username, pvc_name ORDER BY username
+        """,
+        (start_iso, end_iso),
+    ).fetchall()
+    return n, [dict(r) for r in rows]
+
+
+def query_lab_peaks(
+    conn: sqlite3.Connection,
+    start_iso: str,
+    end_iso: str,
+) -> dict[str, dict]:
+    """Per lab, the most CPU, RAM and GPUs in use at one time (the 15-minute resource snapshots)."""
+    rows = conn.execute(
+        """
+        SELECT lab, MAX(cpu_requested) AS cpu, MAX(ram_requested_gb) AS ram_gb, MAX(gpu_requested) AS gpu
+        FROM resource_snapshots WHERE timestamp >= ? AND timestamp < ? GROUP BY lab
+        """,
+        (start_iso, end_iso),
+    ).fetchall()
+    return {r["lab"]: dict(r) for r in rows}
+
+
+def latest_snapshot_time(conn: sqlite3.Connection) -> Optional[str]:
+    """When the snapshotter last wrote (lobot-status checks the metrics daemon is alive with this)."""
+    row = conn.execute("SELECT MAX(timestamp) FROM resource_snapshots").fetchone()
+    return row[0] if row else None

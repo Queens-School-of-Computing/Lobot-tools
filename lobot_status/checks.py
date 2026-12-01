@@ -112,6 +112,7 @@ def run(probe: Probe | None = None) -> Result:
     if nodes is not None:
         groups.append(("images", lambda: check_images(r, now, nodes, probe)))
     groups.append(("certificates", lambda: check_certs(r, now, probe)))
+    groups.append(("lobot-metrics", lambda: check_metrics(r, now, probe)))
     for what, fn in groups:
         try:
             fn()
@@ -467,6 +468,21 @@ def check_nightlies(r: Result, now, auto: dict, workers: list, probe: Probe) -> 
         elif age_h > C.NIGHTLY_NOTE_H:
             r.add(f"nightly:{img}:quiet", "Images & certs", "note",
                   f"No new {short} on DockerHub for {ago(now, pushed)} (the build skips nights with no changes)")
+
+
+def check_metrics(r: Result, now, probe: Probe) -> None:
+    """lobot-metrics (usage and billing) snapshots every 15 minutes. If it stops (its daemon, or lobot-collector it
+    reads from), sessions go unrecorded and the month's bill comes up short, silently."""
+    try:
+        last = probe.metrics_latest()
+    except ProbeError as ex:
+        r.couldnt("lobot-metrics", ex)
+        return
+    r.facts["metrics_last"] = last.isoformat(timespec="minutes") if last else None
+    if last and (now - last).total_seconds() / 60 > C.METRICS_STALE_MIN:
+        r.add("metrics:stale", "Cluster", "warn",
+              f"lobot-metrics hasn't recorded for {ago(now, last)}: usage isn't being counted for billing. "
+              f"Check lobot-metrics.service and lobot-collector.service (systemctl status)")
 
 
 def check_certs(r: Result, now, probe: Probe) -> None:

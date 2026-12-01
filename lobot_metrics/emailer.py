@@ -6,12 +6,13 @@ import os
 import smtplib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
-from .billing import BillingConfig, load_billing_config
+from lobot_status import qsc_theme as T
+
+from .billing import load_billing_config
 from .config import (
     BILLING_CONFIG_PATH,
     DB_PATH,
@@ -29,7 +30,13 @@ from .config import (
 from .db import open_db, query_heatmap
 from .reporter import (
     _COLUMN_HEADERS,
+    GROUP_COLS,
+    LAB_COLS,
+    STORAGE_GROUP_COLS,
+    STORAGE_USER_COLS,
+    USER_COLS,
     _month_bounds,
+    format_table,
     storage_by_group,
     storage_by_user,
     usage_by_group,
@@ -43,84 +50,55 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="emailer")
 
 # ── SMTP send ──────────────────────────────────────────────────────────────────
 
-def _smtp_send(subject: str, body_html: str, to: Optional[str] = None) -> None:
+class DigestNotSent(RuntimeError):
+    pass
+
+
+def _smtp_send(subject: str, body_html: str, body_text: str = "", to: Optional[str] = None) -> None:
+    """Send it, or raise DigestNotSent: the 1st-of-the-month run then fails, so systemd shows it, instead of
+    looking fine while nothing arrived."""
     if not EMAIL_ENABLED:
         logger.info("Email disabled — would have sent: %s", subject)
         return
     recipient = to or TO_EMAIL
+    msg = EmailMessage()
+    msg["From"] = FROM_EMAIL
+    msg["To"] = recipient
+    msg["Subject"] = f"Lobot Metrics: {subject}"
+    msg.set_content(body_text or "This message is HTML; your mail program should show it.", cte="quoted-printable")
+    msg.add_alternative(body_html, subtype="html", cte="base64")   # short lines: SMTP splits long ones
     try:
-        msg = MIMEMultipart("alternative")
-        msg["From"] = FROM_EMAIL
-        msg["To"] = recipient
-        msg["Subject"] = f"Lobot Metrics: {subject}"
-        msg.attach(MIMEText(body_html, "html"))
-
-        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
-        if SMTP_USE_TLS:
-            server.starttls()
-        if SMTP_USERNAME and SMTP_PASSWORD:
-            server.login(SMTP_USERNAME, SMTP_PASSWORD)
-        server.send_message(msg)
-        server.quit()
-        logger.info("Digest sent to %s: %s", recipient, subject)
-    except Exception as exc:
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=60) as server:
+            if SMTP_USE_TLS:
+                server.starttls()
+            if SMTP_USERNAME and SMTP_PASSWORD:
+                server.login(SMTP_USERNAME, SMTP_PASSWORD)
+            server.send_message(msg, to_addrs=[a.strip() for a in recipient.split(",") if a.strip()])
+    except Exception as exc:  # noqa: BLE001
         logger.error("Failed to send digest email (%s): %s", subject, exc)
+        raise DigestNotSent(f"couldn't send '{subject}' to {recipient}: {exc}") from exc
+    logger.info("Digest sent to %s: %s", recipient, subject)
 
 
 # ── HTML builder ───────────────────────────────────────────────────────────────
 
-_TABLE_STYLE = (
-    "border-collapse:collapse;font-family:monospace;font-size:13px;"
-    "width:100%;margin-bottom:24px"
-)
-_TH_STYLE = (
-    "background:#2c3e50;color:#fff;padding:6px 12px;"
-    "text-align:left;border:1px solid #aaa"
-)
-_TD_STYLE = "padding:5px 12px;border:1px solid #ddd"
-_TD_NUM_STYLE = "padding:5px 12px;border:1px solid #ddd;text-align:right"
-
-
-def _th(text: str) -> str:
-    return f'<th style="{_TH_STYLE}">{text}</th>'
-
-
-def _td(val, is_num: bool = False) -> str:
-    style = _TD_NUM_STYLE if is_num else _TD_STYLE
+def _cell(val):
     if val is None:
-        return f'<td style="{style}">-</td>'
-    if isinstance(val, float):
-        return f'<td style="{style}">{val:.2f}</td>'
-    return f'<td style="{style}">{val}</td>'
+        return "-"
+    if isinstance(val, float):          # 8.0 -> 8; 1151.25 -> 1,151.3 (the CSV export keeps every digit)
+        return f"{val:,.0f}" if val.is_integer() else f"{val:,.1f}"
+    if isinstance(val, int):
+        return f"{val:,}"
+    return str(val)
 
 
 def _build_table(rows: list[dict], columns: list[str], title: str) -> str:
+    out = T.h2(title)
     if not rows:
-        return f"<h3>{title}</h3><p><em>No data for this period.</em></p>"
-
-    def _is_num(col: str) -> bool:
-        for r in rows:
-            v = r.get(col)
-            if v is not None:
-                return isinstance(v, (int, float))
-        return False
-
-    headers_html = "".join(
-        _th(_COLUMN_HEADERS.get(col, col.replace("_", " ").title()))
-        for col in columns
-    )
-    rows_html = ""
-    for row in rows:
-        cells = "".join(_td(row.get(col), _is_num(col)) for col in columns)
-        rows_html += f"<tr>{cells}</tr>"
-
-    return (
-        f"<h3>{title}</h3>"
-        f'<table style="{_TABLE_STYLE}">'
-        f"<thead><tr>{headers_html}</tr></thead>"
-        f"<tbody>{rows_html}</tbody>"
-        f"</table>"
-    )
+        return out + T.note("No data for this period.")
+    headers = [_COLUMN_HEADERS.get(c, c.replace("_", " ").title()) for c in columns]
+    keep = tuple(i for i, c in enumerate(columns) if c in ("username", "lab", "display_name", "pvc_name"))
+    return out + T.table(headers, [[_cell(r.get(c)) for c in columns] for r in rows], nowrap_cols=keep)
 
 
 # ── Heatmap ────────────────────────────────────────────────────────────────────
@@ -136,16 +114,6 @@ _HM_ANCHORS_LIGHT = [
     (0.75, ( 48, 161,  78)),  # #30a14e
     (1.00, ( 33, 110,  57)),  # #216e39
 ]
-# Dark mode: empty=near-black, heavy=bright green (GitHub dark)
-_HM_ANCHORS_DARK = [
-    (0.00, ( 22,  27,  34)),  # #161b22
-    (0.25, ( 14,  68,  41)),  # #0e4429
-    (0.50, (  0, 109,  50)),  # #006d32
-    (0.75, ( 38, 166,  65)),  # #26a641
-    (1.00, ( 57, 211,  83)),  # #39d353
-]
-
-
 def _hm_interp(util: float, anchors: list) -> str:
     util = max(0.0, min(1.0, util))
     for i in range(len(anchors) - 1):
@@ -163,25 +131,6 @@ def _hm_interp(util: float, anchors: list) -> str:
 
 def _hm_color(util: float) -> str:
     return _hm_interp(util, _HM_ANCHORS_LIGHT)
-
-
-def _hm_color_dark(util: float) -> str:
-    return _hm_interp(util, _HM_ANCHORS_DARK)
-
-
-def _heatmap_css() -> str:
-    """CSS class definitions for heatmap cells, with dark-mode overrides."""
-    lines = []
-    for i in range(10):
-        lines.append(f".hmc{i}{{background:{_hm_color(i/9)}!important}}")
-    lines.append("@media(prefers-color-scheme:dark){")
-    lines.append(".hm-wrap{background:#0d1117!important;border-radius:8px;padding:12px!important}")
-    lines.append(".hm-title{color:#c9d1d9!important}")
-    lines.append(".hm-lbl{color:#8b949e!important}")
-    for i in range(10):
-        lines.append(f".hmc{i}{{background:{_hm_color_dark(i/9)}!important}}")
-    lines.append("}")
-    return "".join(lines)
 
 
 def _build_heatmap_html(rows: list[dict], metric: str, title: str) -> str:
@@ -215,37 +164,43 @@ def _build_heatmap_html(rows: list[dict], metric: str, title: str) -> str:
             peak_note = f"Peak: {peak_pct:.0f}% — {dow_name} {peak_row['hour']:02d}:00 {HEATMAP_TIMEZONE_NAME}"
 
     cell_style = "width:16px;height:16px;border-radius:2px"
-    lbl_style  = "font-size:10px;color:#666;padding-right:6px;text-align:right;white-space:nowrap;vertical-align:middle"
+    lbl_style  = "font-size:10px;color:#666666;padding-right:6px;text-align:right;white-space:nowrap;vertical-align:middle"
 
     header = '<td style="width:38px"></td>' + "".join(
-        f'<td class="hm-lbl" style="font-size:10px;color:#666;text-align:center;padding-bottom:3px">{_HM_DOW_NAMES[d]}</td>'
+        f'<td style="font-size:10px;color:#666666;text-align:center;padding-bottom:3px">{_HM_DOW_NAMES[d]}</td>'
         for d in _HM_DOW_ORDER
     )
     data_rows = ""
     for hour in range(24):
-        cells = f'<td class="hm-lbl" style="{lbl_style}">{hour:02d}:00</td>'
+        cells = f'<td style="{lbl_style}">{hour:02d}:00</td>'
         for d in _HM_DOW_ORDER:
             u = util_frac(d, hour)
-            level = round(u * 9)
-            cells += f'<td class="hmc{level}" style="{cell_style};background:{_hm_color(u)}"></td>'
+            cells += f'<td style="{cell_style};background:{_hm_color(u)}"></td>'
         data_rows += f"<tr>{cells}</tr>"
 
     legend = "".join(
-        f'<span class="hmc{i}" style="display:inline-block;width:12px;height:12px;background:{_hm_color(i/9)};border-radius:2px;margin:0 1px;vertical-align:middle"></span>'
+        f'<span style="display:inline-block;width:12px;height:12px;background:{_hm_color(i/9)};border-radius:2px;margin:0 1px;vertical-align:middle"></span>'
         for i in range(10)
     )
 
     return (
-        f'<div class="hm-wrap" style="display:inline-block;margin-bottom:4px">'
-        f'<h3 class="hm-title" style="margin-bottom:6px">{title}</h3>'
+        f'<div style="display:inline-block;margin-bottom:4px;font-family:Segoe UI,Helvetica,Arial,sans-serif">'
+        f'<div style="font-weight:700;color:#002452;margin-bottom:6px">{title}</div>'
         f'<table style="border-collapse:separate;border-spacing:2px;font-family:monospace">'
         f"<tr>{header}</tr>{data_rows}"
         f"</table>"
-        f'<p class="hm-lbl" style="font-size:11px;color:#555;margin-top:4px">'
+        f'<p style="font-size:11px;color:#555555;margin-top:4px">'
         f"Less {legend} More &nbsp;|&nbsp; {peak_note}"
         f"</p>"
         f"</div>"
     )
+
+
+HOW = ("Compute is what was requested × how long: CPU-core-hrs = requested cores × hours, RAM-GB-hrs = requested GB "
+       "× hours, GPU-hrs = requested GPUs × hours. Each session counts for the part of it inside the month: one still "
+       "running at the month's end counts up to then, and the rest next month. Storage is each home volume's average "
+       "size over the month (sampled every 15 minutes, used or not). Months run midnight to midnight, "
+       f"{HEATMAP_TIMEZONE_NAME}.")
 
 
 def build_monthly_html(
@@ -259,97 +214,51 @@ def build_monthly_html(
     month_label: str,
     heatmap_sections: Optional[list[tuple[str, dict]]] = None,
 ) -> str:
-    group_table = _build_table(
-        by_group,
-        ["display_name", "user_count", "session_count", "total_hours",
-         "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-         "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"],
-        "Compute — By Billing Group",
-    )
-    lab_table = _build_table(
-        by_lab,
-        ["lab", "user_count", "session_count", "total_hours",
-         "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-         "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"],
-        "Compute — By Lab",
-    )
-    user_table = _build_table(
-        by_user,
-        ["username", "lab", "session_count", "total_hours",
-         "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-         "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"],
-        "Compute — By User",
-    )
-    storage_group_table = _build_table(
-        storage_group,
-        ["display_name", "user_count", "total_avg_gb"],
-        "Storage Allocation — By Billing Group",
-    )
-    storage_user_table = _build_table(
-        storage_user,
-        ["username", "pvc_name", "pvc_capacity_gb"],
-        "Storage Allocation — By User",
-    )
+    tot = lambda f: sum((r.get(f) or 0) for r in by_user)  # noqa: E731
+    rows = T.tiles([
+        ("GPU-hours", f"{tot('gpu_hours'):,.0f}", T.SKY),
+        ("CPU-core-hours", f"{tot('cpu_core_hours'):,.0f}", T.BLUE),
+        ("Users", len({r["username"] for r in by_user}), T.GOLD),
+        ("Sessions", f"{tot('session_count'):,}", T.BLUE),
+        ("Still running at month end", f"{tot('open_sessions'):,}", T.GREY),
+        ("Storage, avg GB", f"{sum((r.get('pvc_capacity_gb') or 0) for r in storage_user):,.0f}", T.SKY),
+    ])
+    rows += T.note(HOW)
+    rows += _build_table(by_group, GROUP_COLS, "Compute by billing group")
+    rows += _build_table(storage_group, STORAGE_GROUP_COLS, "Storage by billing group")
+    rows += _build_table(by_lab, LAB_COLS, "Compute by lab")
+    rows += T.note("Peak … in use: the most requested at one time on the lab's nodes (15-minute samples).")
+    rows += _build_table(by_user, USER_COLS, "Compute by user")
+    rows += T.note("Largest … req: the user's largest single server request this month.")
+    rows += _build_table(storage_user, STORAGE_USER_COLS, "Storage by user")
+    if storage_user and storage_user[0].get("source") == "sessions":
+        rows += T.note("This month is from before storage was sampled: each user's largest home volume among the "
+                       "servers they ran (users who ran none aren't listed).")
+    for section_label, hm in heatmap_sections or []:
+        rows += T.h2(f"Utilization patterns: {section_label}")
+        rows += T.note(f"Average by hour of day and day of week, {HEATMAP_TIMEZONE_NAME}.")
+        pairs = [(_build_heatmap_html(hm.get("gpu", []), "gpu", "GPU utilization"),
+                  _build_heatmap_html(hm.get("pods", []), "pods", "Active pods")),
+                 (_build_heatmap_html(hm.get("cpu", []), "cpu", "CPU utilization"),
+                  _build_heatmap_html(hm.get("ram", []), "ram", "RAM utilization"))]
+        for left, right in pairs:
+            rows += (f'<tr><td style="padding:10px 24px 0"><table role="presentation" cellpadding="0" '
+                     f'cellspacing="0" width="100%"><tr><td width="50%" valign="top">{left}</td>'
+                     f'<td width="50%" valign="top">{right}</td></tr></table></td></tr>')
+    return T.page(f"Lobot cluster usage, {month_label}",
+                  f"Monthly usage report · made {datetime.now():%Y-%m-%d %H:%M} on {os.uname().nodename}", rows,
+                  ["lobot-metrics (Lobot-tools/lobot_metrics): sent on the 1st of each month for the month before.",
+                   "Re-send a month: lobot-metrics.sh send-digest --month YYYY-MM"])
 
-    heatmap_section = ""
-    if heatmap_sections:
-        section_parts = []
-        for section_label, hm in heatmap_sections:
-            gpu_hm  = _build_heatmap_html(hm.get("gpu",  []), "gpu",  "GPU Utilization")
-            pods_hm = _build_heatmap_html(hm.get("pods", []), "pods", "Active Pods")
-            cpu_hm  = _build_heatmap_html(hm.get("cpu",  []), "cpu",  "CPU Utilization")
-            ram_hm  = _build_heatmap_html(hm.get("ram",  []), "ram",  "RAM Utilization")
-            section_parts.append(
-                f'<h3 style="margin-top:16px">{section_label}</h3>'
-                f'<table style="width:100%;border-collapse:collapse">'
-                f'<tr>'
-                f'<td style="width:50%;vertical-align:top;padding-right:24px">{gpu_hm}</td>'
-                f'<td style="width:50%;vertical-align:top">{pods_hm}</td>'
-                f'</tr><tr>'
-                f'<td style="width:50%;vertical-align:top;padding-right:24px">{cpu_hm}</td>'
-                f'<td style="width:50%;vertical-align:top">{ram_hm}</td>'
-                f'</tr></table>'
-            )
-        heatmap_section = (
-            f'<hr>'
-            f'<h2>Utilization Patterns</h2>'
-            f'<p style="color:#555;font-size:12px">Average utilization by hour of day and day of week. All times {HEATMAP_TIMEZONE_NAME}.</p>'
-            + "".join(section_parts)
-        )
 
-    return f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>Lobot Metrics: {month_label}</title><style>{_heatmap_css()}</style></head>
-<body style="font-family:sans-serif;max-width:1200px;margin:0 auto;padding:20px">
-  <h2>Lobot Cluster Usage Report — {month_label}</h2>
-  <p style="color:#555">Generated {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} on {os.uname().nodename}</p>
-  <p>
-    <strong>Compute metrics:</strong>
-    <em>CPU-core-hrs</em> = requested cores × session hours &nbsp;|&nbsp;
-    <em>RAM-GB-hrs</em> = requested GB × session hours &nbsp;|&nbsp;
-    <em>GPU-hrs</em> = requested GPUs × session hours
-  </p>
-  <p>
-    <strong>Storage metrics:</strong>
-    <em>Avg PVC GB</em> = average home directory allocation over the month
-    (sampled every 15 minutes)
-  </p>
-  <hr>
-  {group_table}
-  {storage_group_table}
-  <hr>
-  {lab_table}
-  <hr>
-  {user_table}
-  {storage_user_table}
-  {heatmap_section}
-  <p style="color:#999;font-size:11px">
-    Compute: only sessions that started and ended within {month_label} are counted.
-    Sessions still running at report time are excluded.
-    Storage: average PVC allocation from snapshots taken during {month_label}.
-  </p>
-</body>
-</html>"""
+def build_monthly_text(month_label, by_lab, by_group, by_user, storage_group, storage_user) -> str:
+    """The plain-text part: the same tables, as `lobot-metrics report` prints them."""
+    parts = [f"Lobot cluster usage, {month_label}", "", HOW, ""]
+    for title, rows, cols in (("By billing group", by_group, GROUP_COLS), ("Storage by billing group", storage_group,
+                              STORAGE_GROUP_COLS), ("By lab", by_lab, LAB_COLS), ("By user", by_user, USER_COLS),
+                              ("Storage by user", storage_user, STORAGE_USER_COLS)):
+        parts += [f"── {title} ──", format_table(rows, cols)]
+    return "\n".join(parts)
 
 
 # ── Public entry point ─────────────────────────────────────────────────────────
@@ -381,7 +290,6 @@ def send_monthly_digest(
         rows_group = usage_by_group(conn, year, month, billing)
         rows_storage_user = storage_by_user(conn, year, month)
         rows_storage_group = storage_by_group(conn, year, month, billing)
-        from .reporter import _month_bounds
         start, end = _month_bounds(year, month)
         tz_offset = heatmap_tz_offset_minutes(year, month)
 
@@ -419,8 +327,9 @@ def send_monthly_digest(
         month_label,
         heatmap_sections=heatmap_sections,
     )
+    text = build_monthly_text(month_label, rows_lab, rows_group, rows_user, rows_storage_group, rows_storage_user)
     subject = f"Monthly Usage Report — {month_label}"
-    _smtp_send(subject, html, to=to)
+    _smtp_send(subject, html, text, to=to)
 
 
 async def send_monthly_digest_async(

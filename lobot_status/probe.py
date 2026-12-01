@@ -151,6 +151,23 @@ class Probe:
             pass
         return out
 
+    def metrics_latest(self) -> dt.datetime | None:
+        """When lobot-metrics last wrote a snapshot (its database, read-only). None if there's no database."""
+        import sqlite3
+        if not C.METRICS_DB.exists():
+            return None
+        try:
+            conn = sqlite3.connect(f"file:{C.METRICS_DB}?mode=ro", uri=True, timeout=10)
+            try:
+                row = conn.execute("SELECT MAX(timestamp) FROM resource_snapshots").fetchone()
+            finally:
+                conn.close()
+        except sqlite3.Error as ex:
+            raise ProbeError(f"{C.METRICS_DB}: {ex}") from ex
+        if not row or not row[0]:
+            raise ProbeError(f"{C.METRICS_DB} has no snapshots")
+        return dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+
     def auto_pull_conf(self) -> str:
         """auto-pull-images.conf: which images it keeps on which nodes. "" if there's none."""
         try:

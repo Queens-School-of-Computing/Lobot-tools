@@ -31,6 +31,11 @@ def cmd_report(args: argparse.Namespace) -> None:
     from .config import BILLING_CONFIG_PATH, DB_PATH
     from .db import open_db
     from .reporter import (
+        GROUP_COLS,
+        LAB_COLS,
+        STORAGE_GROUP_COLS,
+        STORAGE_USER_COLS,
+        USER_COLS,
         format_table,
         storage_by_group,
         storage_by_user,
@@ -58,34 +63,23 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     if rows_group is not None:
         print("── By Billing Group ──\n")
-        print(format_table(rows_group,
-            ["display_name", "user_count", "session_count", "total_hours",
-             "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-             "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]))
+        print(format_table(rows_group, GROUP_COLS))
 
     if rows_lab is not None:
         print("── By Lab ──\n")
-        print(format_table(rows_lab,
-            ["lab", "user_count", "session_count", "total_hours",
-             "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-             "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]))
+        print(format_table(rows_lab, LAB_COLS))
 
     if rows_user is not None:
         print("── By User ──\n")
-        print(format_table(rows_user,
-            ["username", "lab", "session_count", "total_hours",
-             "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-             "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]))
+        print(format_table(rows_user, USER_COLS))
 
     if storage_group is not None:
         print("── Storage by Billing Group ──\n")
-        print(format_table(storage_group,
-            ["display_name", "user_count", "total_avg_gb"]))
+        print(format_table(storage_group, STORAGE_GROUP_COLS))
 
     if storage_user is not None:
         print("── Storage by User ──\n")
-        print(format_table(storage_user,
-            ["username", "pvc_name", "pvc_capacity_gb"]))
+        print(format_table(storage_user, STORAGE_USER_COLS))
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -93,6 +87,9 @@ def cmd_export(args: argparse.Namespace) -> None:
     from .config import BILLING_CONFIG_PATH, DB_PATH
     from .db import open_db
     from .reporter import (
+        GROUP_COLS,
+        LAB_COLS,
+        USER_COLS,
         export_csv,
         usage_by_group,
         usage_by_lab,
@@ -105,20 +102,14 @@ def cmd_export(args: argparse.Namespace) -> None:
     try:
         if args.by == "user":
             rows = usage_by_user(conn, year, month)
-            cols = ["username", "lab", "session_count", "total_hours",
-                    "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-                    "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]
+            cols = USER_COLS
         elif args.by == "lab":
             rows = usage_by_lab(conn, year, month)
-            cols = ["lab", "user_count", "session_count", "total_hours",
-                    "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-                    "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]
+            cols = LAB_COLS
         else:  # group
             billing = load_billing_config(BILLING_CONFIG_PATH)
             rows = usage_by_group(conn, year, month, billing)
-            cols = ["group", "display_name", "user_count", "session_count",
-                    "total_hours", "cpu_core_hours", "ram_gb_hours", "gpu_hours",
-                    "peak_cpu", "peak_ram_gb", "peak_gpu", "pvc_capacity_gb"]
+            cols = ["group"] + GROUP_COLS
     finally:
         conn.close()
 
@@ -181,13 +172,18 @@ def cmd_send_digest(args: argparse.Namespace) -> None:
         else:
             year, month = today.year, today.month - 1
 
-    send_monthly_digest(
-        year, month,
-        to=args.to or None,
-        lab=args.lab or None,
-        group=args.group or None,
-        all_heatmap=args.all_heatmap,
-    )
+    from .emailer import DigestNotSent
+    try:
+        send_monthly_digest(
+            year, month,
+            to=args.to or None,
+            lab=args.lab or None,
+            group=args.group or None,
+            all_heatmap=args.all_heatmap,
+        )
+    except DigestNotSent as exc:     # exit 1, so the timer's run shows as failed in systemd
+        print(f"lobot-metrics: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 def cmd_daemon(_args: argparse.Namespace) -> None:
@@ -393,9 +389,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main(argv: "list[str] | None" = None) -> None:
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command is None or args.command == "daemon":
         cmd_daemon(args)

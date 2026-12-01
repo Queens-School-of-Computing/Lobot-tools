@@ -52,6 +52,7 @@ KUBECTL = setting("KUBECTL", "kubectl")
 KUBE_PKI = Path(setting("KUBE_PKI", "/etc/kubernetes/pki"))
 KUBE_CONFS = Path(setting("KUBE_CONFS", "/etc/kubernetes"))     # admin.conf etc. carry certificates too
 AUTO_PULL_CONF = Path(setting("AUTO_PULL_CONF", "/opt/Lobot/tools/auto-pull-images.conf"))  # which node keeps which image
+METRICS_DB = Path(setting("METRICS_DB", str(CLUSTER_DIR / "metrics_data" / "lobot_metrics.db")))  # lobot-metrics
 AUTO_PULL_CACHE = Path(setting("AUTO_PULL_CACHE", "/opt/Lobot/tools/pull-digests"))  # what it pulled where (digests)
 RUNTIME_URL = setting("RUNTIME_URL",
                       "https://raw.githubusercontent.com/Queens-School-of-Computing/Lobot/main/runtime_setting.yaml")
@@ -87,6 +88,7 @@ KUBE_CERT_WARN_DAYS = setting("KUBE_CERT_WARN_DAYS", 30)  # kubeadm's certificat
 KUBE_CERT_CRIT_DAYS = setting("KUBE_CERT_CRIT_DAYS", 7)
 IMAGE_GRACE_H = setting("IMAGE_GRACE_H", 6)        # a new nightly, not yet pulled by auto-pull-images
 GPU_POD_LONG_DAYS = setting("GPU_POD_LONG_DAYS", 7)  # a note, never mailed
+METRICS_STALE_MIN = setting("METRICS_STALE_MIN", 45)  # lobot-metrics snapshots every 15 min: three missed
 NIGHTLY_PULL_GRACE_H = setting("NIGHTLY_PULL_GRACE_H", 3)  # a nightly pushed this long ago and not pulled: warn
 NIGHTLY_NOTE_H = setting("NIGHTLY_NOTE_H", 30)     # no new nightly on DockerHub for this long: a note (the build
 NIGHTLY_WARN_H = setting("NIGHTLY_WARN_H", 48)     # skips nights with no changes); this long (two nights): warn
