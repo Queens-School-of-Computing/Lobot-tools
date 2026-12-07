@@ -74,7 +74,7 @@ too, so its report gives the whole picture.</p>
 </tr>
 <tr>
 <td></td>
-<td>The installed <code>nvidia-driver-*</code> package isn't held (or none is installed); the newest kernel in <code>/boot</code> has no matching NVIDIA module (don't reboot yet); fewer GPUs on the PCI bus than <code>GPU_COUNTS</code> expects</td>
+<td>The installed <code>nvidia-driver-*</code> package isn't held (or none is installed); the kernel GRUB will boot has no matching NVIDIA module (don't reboot yet); packages stuck half-installed (apt and unattended-upgrades can't finish); fewer GPUs on the PCI bus than <code>GPU_COUNTS</code> expects</td>
 <td>warning</td>
 <td>—</td>
 </tr>
@@ -226,8 +226,11 @@ nothing noticed. The driver package wasn't <code>apt-mark hold</code>ed, which i
 <p>Every run, lobot-status sends <code>lobot_status/nvidia-driver-probe.sh</code> to each GPU node over ssh, as croot (<code>ssh
 croot@&lt;node&gt;.cs.queensu.ca bash -s</code>, <code>BatchMode=yes</code>, 60 s per node, 8 nodes at once). Nothing is installed on the
 nodes. The probe needs no root and changes nothing: it prints <code>key=value</code> facts (loaded and installed versions,
-which installed driver packages aren't held, <code>nvidia-smi -L</code>, NVIDIA GPUs on the PCI bus, the newest kernel's NVIDIA
-module), and lobot-status decides what's a problem. The GPU nodes are the ones Kubernetes shows with GPUs (so new
+which installed driver packages aren't held, <code>nvidia-smi -L</code>, NVIDIA GPUs on the PCI bus, the kernel GRUB will boot
+and its NVIDIA module, the newest kernel in <code>/boot</code> and its module, and packages stuck half-installed), and
+lobot-status decides what's a problem. The kernel GRUB boots comes from <code>GRUB_DEFAULT</code> (or <code>grubenv</code>'s saved entry)
+when it names a kernel, else the first entry in <code>grub.cfg</code>; if neither can be read, it's the newest kernel in
+<code>/boot</code>, and the report says so. The GPU nodes are the ones Kubernetes shows with GPUs (so new
 nodes are covered), plus any in <code>GPU_COUNTS</code>.</p>
 <p>Each node gets <strong>one</strong> problem, as bad as its worst rule, with the mismatch as the headline. A mismatch normally
 also makes <code>nvidia-smi</code> fail and the driver see no GPUs; that's one mail, not three. It also catches pods whose
@@ -245,11 +248,20 @@ containers failed in the NVIDIA runtime, though JupyterHub may delete one before
 <p><strong>When it mails a mismatch:</strong></p>
 <ol>
 <li><code>kubectl cordon &lt;node&gt;</code>.</li>
-<li>Make sure the newest kernel has a matching NVIDIA module. The mail says whether it does ("a reboot will fix it"),
-   and a separate "don't reboot yet" line says if it doesn't. If not, fix that before rebooting.</li>
+<li>Make sure the kernel GRUB boots has a matching NVIDIA module. The mail says whether it does ("a reboot will fix
+   it"), and a separate "don't reboot yet" line says if it doesn't. If not, fix that before rebooting.</li>
 <li>Warn the node's users, including anyone whose only Longhorn replica is there. Then drain and reboot.</li>
 <li>Check <code>nvidia-smi</code> and the hold (<code>dpkg -l 'nvidia-driver-*'</code>: <code>hi</code>, not <code>ii</code>), then <code>kubectl uncordon &lt;node&gt;</code>.</li>
 </ol>
+<p><strong>When it mails "apt is stuck"</strong> with a newer kernel that has no NVIDIA module: the held driver doesn't build
+against that kernel, so the kernel's install stopped half-way. Found on bootstrap, fz2, kickstart, makemake and titan
+on 2026-12-07: 580.95.05 fails on 6.8.0-149 and -151 (<code>nv-pci.c: too few arguments to function
+'pci_resize_resource'</code>, in <code>/var/lib/dkms/nvidia/580.95.05/build/make.log</code>). GRUB still boots the old kernel, so a
+reboot is safe for now, but unattended-upgrades stops at the stuck packages, security updates included. The fix is
+a newer driver (giza runs 580.196.07 on 6.8.0-155), in a window: cordon and drain; <code>sudo apt-mark unhold &lt;package&gt;</code>,
+<code>sudo apt-get install &lt;package&gt;</code> (it builds for both kernels and lets the stuck ones finish), <code>sudo dpkg
+--configure -a</code>, <code>sudo apt-mark hold &lt;package&gt;</code>; check with the probe that the kernel GRUB boots has the new module;
+reboot, <code>nvidia-smi</code>, uncordon.</p>
 <p><strong>When it mails a missing hold:</strong> on the node, <code>sudo apt-mark hold &lt;package&gt;</code> (the mail names it). If the loaded
 and installed versions still match, no reboot is needed.</p>
 <h2>Install (on lobot)</h2>

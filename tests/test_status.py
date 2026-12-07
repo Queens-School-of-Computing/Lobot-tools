@@ -170,7 +170,8 @@ def nv_out(complete=True, **kw):
     gpus = kw.pop("gpus", 4)
     f = {"probe_version": "1", "loaded": "580.95.05", "installed": "580.95.05", "driver_pkgs": "nvidia-driver-580-open",
          "unheld": "", "smi_rc": "0", "smi_error": "", "gpus_driver": str(gpus), "gpus_pci": str(gpus),
-         "running_kernel": "6.8.0-90-generic", "next_kernel": "6.8.0-90-generic", "next_module": "580.95.05",
+         "running_kernel": "6.8.0-90-generic", "next_kernel": "6.8.0-90-generic", "next_source": "grub",
+         "next_module": "580.95.05", "newest_kernel": "6.8.0-90-generic", "newest_module": "580.95.05", "stuck": "",
          "blacklist": "0"}
     f.update({k: str(v) for k, v in kw.items()})
     return "".join(f"{k}={v}\n" for k, v in f.items()) + ("probe_complete=1\n" if complete else "")
@@ -597,8 +598,8 @@ def test_nvidia_mismatch_is_one_critical_alert_for_the_node():
 def test_nvidia_mismatch_without_a_module_for_the_next_kernel_says_fix_that_first():
     out = nv_out(loaded="580.178.04", installed="580.196.07", smi_rc=18, gpus_driver=0, next_module="")
     t = nv(checks.run(FakeProbe(nv={"gpu1": out})))[0].text
-    assert "give the newest kernel a matching NVIDIA module first" in t
-    assert "don't reboot yet: the newest kernel, 6.8.0-90-generic, has no NVIDIA module" in t
+    assert "give the kernel GRUB boots a matching NVIDIA module first" in t
+    assert "don't reboot yet: GRUB will boot 6.8.0-90-generic, which has no NVIDIA module" in t
 
 
 def test_nvidia_unheld_package_is_a_warning_with_the_fix():
@@ -629,8 +630,31 @@ def test_nvidia_driver_cant_see_every_gpu():
 
 
 def test_nvidia_next_kernel_has_no_module():
-    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(next_kernel="6.8.0-91-generic", next_module="")})))
-    assert f.sev == "warn" and "don't reboot yet: the newest kernel, 6.8.0-91-generic, has no NVIDIA module" in f.text
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(next_kernel="6.8.0-91-generic", next_module="",
+                                                       newest_kernel="6.8.0-91-generic", newest_module="")})))
+    assert f.sev == "warn" and "don't reboot yet: GRUB will boot 6.8.0-91-generic, which has no NVIDIA module" in f.text
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(next_kernel="6.8.0-91-generic", next_module="",
+                                                       next_source="newest", newest_kernel="6.8.0-91-generic",
+                                                       newest_module="")})))
+    assert "don't reboot yet: the newest kernel, 6.8.0-91-generic, has no NVIDIA module" in f.text   # GRUB unread
+
+
+def test_nvidia_stuck_kernel_install_bootstrap():
+    """bootstrap, 2026-12-07: 6.8.0-151's install stopped (580.95.05 won't build for it), so GRUB still boots
+    6.8.0-124, which has the module. A reboot is safe; apt being stuck is the problem."""
+    out = nv_out(running_kernel="6.8.0-124-generic", next_kernel="6.8.0-124-generic", newest_kernel="6.8.0-151-generic",
+                 newest_module="", stuck="linux-headers-6.8.0-151-generic linux-image-6.8.0-151-generic")
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": out})))
+    assert f.sev == "warn" and "don't reboot" not in f.text
+    assert "apt is stuck: linux-headers-6.8.0-151-generic, linux-image-6.8.0-151-generic half-installed" in f.text
+    assert "6.8.0-151-generic has no NVIDIA module" in f.text
+
+
+def test_nvidia_newer_kernel_without_module_but_not_booted_is_a_note():
+    out = nv_out(newest_kernel="6.8.0-151-generic", newest_module="")      # GRUB pinned to the old one on purpose
+    r = checks.run(FakeProbe(nv={"gpu1": out}))
+    assert [f.sev for f in nv(r)] == ["note"]
+    assert "NVIDIA drivers" in report.report_html(r, State(), False, NOW)
 
 
 def test_nvidia_ssh_failure_and_truncated_output_are_unknown_never_ok():
@@ -706,7 +730,7 @@ def test_nvidia_probe_uses_ssh_batchmode_and_the_full_name(monkeypatch):
 # The probe script itself, on made-up commands (dpkg-query, nvidia-smi, lspci, modinfo...): no NVIDIA needed.
 
 def _run_probe(tmp_path, dpkg, smi="GPU 0: A40\nGPU 1: A40\n", smi_rc=0, lspci=2, loaded="580.95.05",
-               modules=None):
+               modules=None, grub_default="0", grub_first=None, saved="", all_pkgs=""):
     stub = tmp_path / "bin"
     stub.mkdir()
     boot = tmp_path / "boot"
@@ -715,10 +739,17 @@ def _run_probe(tmp_path, dpkg, smi="GPU 0: A40\nGPU 1: A40\n", smi_rc=0, lspci=2
     for k in list(modules) + ["6.8.0-50-generic"]:
         (boot / f"vmlinuz-{k}").write_text("")
     (tmp_path / "version").write_text(loaded + "\n")
+    (boot / "grub").mkdir()
+    first = grub_first or sorted(modules)[-1]
+    (boot / "grub" / "grub.cfg").write_text(
+        f"menuentry 'Ubuntu' --class ubuntu {{\n\tlinux\t/boot/vmlinuz-{first} root=UUID=x ro\n}}\n"
+        "submenu 'Advanced options for Ubuntu' {\n\tmenuentry 'x' {\n\t\tlinux /boot/vmlinuz-6.8.0-50-generic\n\t}\n}\n")
+    (boot / "grub" / "grubenv").write_text(f"# GRUB Environment Block\nsaved_entry={saved}\n")
+    (tmp_path / "default-grub").write_text(f"GRUB_TIMEOUT=0\nGRUB_DEFAULT={grub_default}\n")
     mods = " ".join(f'{k})echo {v};;' for k, v in modules.items() if v)
     pci = "".join(f"0{i}:00.0 3D controller: NVIDIA Corporation\\n" for i in range(lspci))
     scripts = {
-        "dpkg-query": f"printf '%s' '{dpkg}'",
+        "dpkg-query": f'case "$*" in *nvidia-driver*) printf "%s" \'{dpkg}\';; *) printf "%s" \'{all_pkgs}\';; esac',
         "timeout": f'shift 3; printf "{smi}"; exit {smi_rc}',
         "lspci": f'printf "{pci}"',
         "modinfo": f'case "$2" in {mods} *) exit 1;; esac',
@@ -730,7 +761,7 @@ def _run_probe(tmp_path, dpkg, smi="GPU 0: A40\nGPU 1: A40\n", smi_rc=0, lspci=2
         f.write_text(f"#!/bin/bash\n{body}\n")
         f.chmod(0o755)
     env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "NV_SYS": str(tmp_path / "version"),
-           "NV_BOOT": str(boot)}
+           "NV_BOOT": str(boot), "NV_GRUB_DEFAULT": str(tmp_path / "default-grub")}
     script = Path(checks.__file__).with_name("nvidia-driver-probe.sh")
     p = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=30)
     return checks.parse_kv(p.stdout)
@@ -741,6 +772,7 @@ def test_probe_script_healthy_and_held(tmp_path):
     assert f["probe_complete"] == "1" and f["installed"] == "580.95.05" and f["unheld"] == ""
     assert (f["gpus_driver"], f["gpus_pci"], f["smi_rc"]) == ("2", "2", "0")
     assert (f["next_kernel"], f["next_module"], f["blacklist"]) == ("6.8.0-90-generic", "580.95.05", "0")
+    assert (f["next_source"], f["stuck"]) == ("grub", "")
     assert not checks.nvidia_rules(f, 2)
 
 
@@ -759,3 +791,42 @@ def test_probe_script_mismatch(tmp_path):
     assert f["smi_error"] == "Failed to initialize NVML: Driver/library version mismatch"
     sevs = [s for s, _ in checks.nvidia_rules(f, 2)]
     assert sevs == ["crit", "crit", "crit", "warn"]       # mismatch, nvidia-smi, GPUs unseen; not held
+
+
+def test_nvidia_runtime_failure_long_past_is_not_a_problem():
+    """lobot-a16-1, 2026-12-07: longhorn-manager failed once at boot (the GPU operator hadn't installed the runtime
+    yet) and has run since. Its lastState still says so; that isn't a problem now."""
+    msg = "OCI runtime start failed: fork/exec /usr/local/nvidia/toolkit/nvidia-container-runtime: no such file"
+    ok = pod("longhorn-manager-l9nsr", ns="longhorn-system", node_name="gpu2", last_end=iso(60 * 24))
+    ok["status"]["containerStatuses"][0]["lastState"]["terminated"]["message"] = msg
+    looping = pod("longhorn-manager-x", ns="longhorn-system", node_name="gpu1", ready=False, waiting="CrashLoopBackOff",
+                  last_end=iso(2))
+    looping["status"]["containerStatuses"][0]["lastState"]["terminated"]["message"] = msg
+    r = checks.run(FakeProbe(pods=FakeProbe().pods + [ok, looping]))
+    assert not nv(r, "gpu2")
+    assert [f.sev for f in nv(r, "gpu1")] == ["crit"]       # still failing: that one counts
+
+
+def test_probe_script_grub_boots_the_old_kernel_while_the_new_one_is_stuck(tmp_path):
+    """bootstrap, 2026-12-07: 6.8.0-151 in /boot, half-configured, not in grub.cfg; GRUB boots 6.8.0-124."""
+    f = _run_probe(tmp_path, "hi  nvidia-driver-580-open 580.95.05-0ubuntu1\n",
+                   modules={"6.8.0-124-generic": "580.95.05", "6.8.0-151-generic": ""}, grub_first="6.8.0-124-generic",
+                   all_pkgs="ii  bash\niF  linux-headers-6.8.0-151-generic\niF  linux-image-6.8.0-151-generic\n"
+                            "rc  nvidia-dkms-570\nii  linux-modules-6.8.0-151-generic\n")
+    assert (f["next_kernel"], f["next_source"], f["next_module"]) == ("6.8.0-124-generic", "grub", "580.95.05")
+    assert (f["newest_kernel"], f["newest_module"]) == ("6.8.0-151-generic", "")
+    assert f["stuck"] == "linux-headers-6.8.0-151-generic linux-image-6.8.0-151-generic"
+    assert [s for s, _ in checks.nvidia_rules(f, 2)] == ["warn"]          # apt stuck; no "don't reboot"
+
+
+def test_probe_script_grub_default_names_a_kernel(tmp_path):
+    f = _run_probe(tmp_path, "hi  nvidia-driver-580-open 580.95.05-0ubuntu1\n",
+                   modules={"6.8.0-124-generic": "580.95.05", "6.8.0-151-generic": ""}, grub_default="saved",
+                   saved="gnulinux-advanced-abc>gnulinux-6.8.0-124-generic-advanced-abc")
+    assert (f["next_kernel"], f["next_source"], f["next_module"]) == ("6.8.0-124-generic", "grub-default", "580.95.05")
+
+
+def test_probe_script_unreadable_grub_falls_back_to_newest(tmp_path):
+    f = _run_probe(tmp_path, "hi  nvidia-driver-580-open 580.95.05-0ubuntu1\n",
+                   modules={"6.8.0-124-generic": "580.95.05", "6.8.0-151-generic": ""}, grub_default="1>2")
+    assert (f["next_kernel"], f["next_source"], f["next_module"]) == ("6.8.0-151-generic", "newest", "")

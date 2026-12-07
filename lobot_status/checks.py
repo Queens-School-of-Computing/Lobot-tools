@@ -192,7 +192,8 @@ def check_nodes(r: Result, now, nodes: list, pods: list) -> None:
 
 NV_RUNTIME_RE = re.compile(r"nvidia-container-cli|nvml error|nvidia-container-runtime", re.I)
 NV_FIELDS = ("loaded", "installed", "driver_pkgs", "unheld", "smi_rc", "smi_error", "gpus_driver", "gpus_pci",
-             "running_kernel", "next_kernel", "next_module", "blacklist")
+             "running_kernel", "next_kernel", "next_source", "next_module", "newest_kernel", "newest_module", "stuck",
+             "blacklist")
 
 
 def parse_kv(text: str) -> dict[str, str]:
@@ -219,6 +220,9 @@ def nvidia_rules(f: dict, expected: int | None) -> list[tuple[str, str]]:
     loaded, installed = f.get("loaded", ""), f.get("installed", "")
     rc, gd, gp = _int(f.get("smi_rc")), _int(f.get("gpus_driver")), _int(f.get("gpus_pci"))
     nk, nm = f.get("next_kernel", ""), f.get("next_module", "")
+    newest, newest_m = f.get("newest_kernel", ""), f.get("newest_module", "")
+    which = (f"the newest kernel, {nk}," if f.get("next_source") == "newest"      # GRUB couldn't be read
+             else f"GRUB will boot {nk}, which")
     if loaded and installed and loaded != installed:
         out.append(("crit", f"driver/library mismatch: {loaded} loaded, {installed} installed. "
                             f"New GPU containers will fail"))
@@ -232,10 +236,22 @@ def nvidia_rules(f: dict, expected: int | None) -> list[tuple[str, str]]:
     if not installed:
         out.append(("warn", "no nvidia-driver-* package is installed, so no hold can protect the driver"))
     if nk and (not nm or (installed and nm != installed)):
-        out.append(("warn", f"don't reboot yet: the newest kernel, {nk}, has "
+        out.append(("warn", f"don't reboot yet: {which} has "
                             + (f"NVIDIA module {nm}, not {installed}" if nm else "no NVIDIA module")))
     if expected is not None and gp is not None and gp < expected:
         out.append(("warn", f"{gp} GPUs on the PCI bus, {expected} expected: one has gone"))
+    # A newer kernel GRUB doesn't boot (yet), with no NVIDIA module: usually its install stopped because the module
+    # wouldn't build (bootstrap, 2026-12-07: 580.95.05 doesn't build against 6.8.0-151), which leaves it stuck below.
+    no_mod = newest and newest != nk and not newest_m
+    gap = (f"{newest} has no NVIDIA module: if {installed or 'the driver'} won't build for it, a newer driver "
+           f"is needed before that kernel can boot") if no_mod else ""
+    stuck = f.get("stuck", "").split()
+    if stuck:
+        names = ", ".join(stuck[:5]) + (f" and {len(stuck) - 5} more" if len(stuck) > 5 else "")
+        out.append(("warn", f"apt is stuck: {names} half-installed, so unattended-upgrades can't finish here "
+                            f"(sudo dpkg --audit)" + (f". {gap}" if gap else "")))
+    elif gap:
+        out.append(("note", gap))
     return out
 
 
@@ -243,8 +259,8 @@ def _nv_fix(name: str, f: dict, items: list) -> str:
     """What to do, for the mail."""
     loaded, installed, nk, nm = (f.get(k, "") for k in ("loaded", "installed", "next_kernel", "next_module"))
     if loaded and installed and loaded != installed:
-        boot = ("the newest kernel has the matching module, so a reboot will fix it" if nk and nm == installed
-                else "give the newest kernel a matching NVIDIA module first")
+        boot = ("the kernel GRUB boots has the matching module, so a reboot will fix it" if nk and nm == installed
+                else "give the kernel GRUB boots a matching NVIDIA module first")
         return (f"kubectl cordon {name}; {boot}; warn its users (and anyone whose only Longhorn replica is there), "
                 f"drain and reboot; check nvidia-smi and the hold; kubectl uncordon {name}")
     if items[0][0] == "warn" and f.get("unheld"):
@@ -286,7 +302,13 @@ def check_nvidia(r: Result, now, nodes: list, pods: list, probe: Probe) -> None:
     for p in pods:
         st, md = p.get("status", {}), p["metadata"]
         for cs in (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or []):
-            msgs = (((cs.get("state") or {}).get("waiting") or {}).get("message"),
+            # Only a container failing now. lastState is kept until the container next ends, so a running one can
+            # carry a failure from days ago (lobot-a16-1's longhorn-manager, 2026-12-07: once, at boot, before the
+            # GPU operator had installed the runtime).
+            state = cs.get("state") or {}
+            if "running" in state or (state.get("terminated") or {}).get("reason") == "Completed":
+                continue
+            msgs = ((state.get("waiting") or {}).get("message"), (state.get("terminated") or {}).get("message"),
                     ((cs.get("lastState") or {}).get("terminated") or {}).get("message"))
             msg = next((m for m in msgs if m and NV_RUNTIME_RE.search(m)), None)
             if msg:

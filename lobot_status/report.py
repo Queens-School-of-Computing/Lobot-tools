@@ -133,11 +133,12 @@ def _nvidia(r: Result) -> str:
             continue
         held = ("not held: " + x["unheld"], "#9a6700") if x["unheld"] else ("held", T.GREEN) if x["installed"] else "—"
         gpus = f"{x['gpus_driver'] or '?'} / {x['gpus_pci'] or '?'}" + (f" / {x['expected']}" if x["expected"] else "")
-        nxt = x["next_module"] or "none"
-        word = {"ok": ("OK", T.GREEN), "warn": ("warning", "#9a6700"), "crit": ("CRITICAL", T.RED)}[x["state"]]
+        nxt = f"{x['next_kernel'] or '?'} → {x['next_module'] or 'NO MODULE'}" + (
+            " (newest in /boot)" if x["next_source"] == "newest" else "")
+        word = {"ok": ("OK", T.GREEN), "note": ("OK, note", T.GREEN), "warn": ("warning", "#9a6700"), "crit": ("CRITICAL", T.RED)}[x["state"]]
         out.append([x["node"], x["driver_pkgs"] or "—",
                     x["loaded"] if x["loaded"] == x["installed"] else f"{x['loaded'] or '—'} → {x['installed'] or '—'}",
-                    held, gpus + f" · next kernel: {nxt}", word])
+                    held, gpus + f" · next boot: {nxt}" + (" · apt stuck" if x["stuck"] else ""), word])
     return (T.h2("NVIDIA drivers") + T.table(["Node", "Package", "Driver (loaded → installed)", "Hold",
                                                "GPUs (driver / PCI / expected)", ""], out, mono_cols=(1, 2),
                                               widths=("", "", "", "", "", "80"), nowrap_cols=(5,))
