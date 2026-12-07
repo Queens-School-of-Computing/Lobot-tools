@@ -3,7 +3,8 @@
 
 A problem is mailed once it has lasted its grace ("started"), and again when it's gone ("cleared"). One that goes
 away within its grace was never mailed and is forgotten quietly. When a check couldn't run, nothing is cleared that
-run: its problems would only seem to have gone.
+run: its problems would only seem to have gone. When one node couldn't be checked (a key ending ":unknown"), only
+the problems that share its prefix stay open.
 """
 
 from __future__ import annotations
@@ -55,6 +56,9 @@ class State:
         iso = now.isoformat(timespec="seconds")
         problems = {f.key: f for f in findings if f.sev in ("crit", "warn")}
         hold = any(k.startswith("check:") for k in problems)
+        # One thing that couldn't be checked (a node ssh can't reach: "nv:giza:unknown") keeps only its own problems
+        # ("nv:giza:…") open, not every problem: a node down for days mustn't stop the rest of the cluster clearing.
+        held = tuple(k[: -len("unknown")] for k in problems if k.endswith(":unknown"))
         changes: list[Change] = []
         for key, f in problems.items():
             o = self.open.get(key)
@@ -70,7 +74,7 @@ class State:
                 o["mailed"] = True
                 changes.append(Change("started", key, f.area, f.sev, f.text, o["first"]))
         if not hold:
-            for key in [k for k in self.open if k not in problems]:
+            for key in [k for k in self.open if k not in problems and not (held and k.startswith(held))]:
                 o = self.open.pop(key)
                 if o["mailed"]:
                     changes.append(Change("cleared", key, o["area"], o["sev"], o["text"], o["first"]))

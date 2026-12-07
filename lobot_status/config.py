@@ -101,6 +101,19 @@ NIGHTLY_NOTE_H = setting("NIGHTLY_NOTE_H", 30)     # no new nightly on DockerHub
 NIGHTLY_WARN_H = setting("NIGHTLY_WARN_H", 48)     # skips nights with no changes); this long (two nights): warn
 EVENT_KEEP_DAYS = 8
 
+# ── NVIDIA drivers (nvidia-driver-probe.sh over ssh, on every GPU node) ─────────
+NVIDIA = setting("NVIDIA", True)                   # false: skip the check
+NODE_DOMAIN = setting("NODE_DOMAIN", os.environ.get("LOBOT_NODE_DOMAIN", "cs.queensu.ca"))  # short names don't resolve
+NODE_SSH_USER = setting("NODE_SSH_USER", "croot")  # as auto-pull-images; "" for ssh's default
+NVIDIA_TIMEOUT = setting("NVIDIA_TIMEOUT", 60)     # seconds per node, ssh and all
+NVIDIA_PARALLEL = setting("NVIDIA_PARALLEL", 8)    # nodes at once
+# The physical GPUs each node should have on its PCI bus (fewer: one has gone). Not nvidia.com/gpu in Kubernetes:
+# MIG and time-slicing change that. Baseline of 2026-12-07; change it with the hardware. A node not listed skips
+# only this rule; a node listed but gone from the cluster is reported.
+GPU_COUNTS = {k: int(v) for k, _, v in (x.partition("=") for x in setting("GPU_COUNTS", (
+    "bootstrap=4 debwewin=8 duotronic=2 floppy=24 fz2=4 giza=8 kickstart=4 lobot-a16-1=2 makemake=4 "
+    "metroidblackwelltest=6 netfusion=2 newtek=4 pluto=6 titan=7")).split()) if v.isdigit()}
+
 try:  # the lab names the dashboard uses, when lobot_collector is beside us
     from lobot_collector.config import RESOURCE_DISPLAY_NAMES as LAB_NAMES
 except Exception:  # noqa: BLE001

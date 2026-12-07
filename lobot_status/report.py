@@ -119,7 +119,30 @@ def _gpus(r: Result) -> str:
         colour = T.RED if not n["ready"] else T.GREY if n["cordoned"] else T.SKY
         items.append((f"{n['name']}" + (f"  ({n['lab']})" if n["lab"] else ""), n["gpu_used"], n["gpu_total"],
                       colour, " · ".join(x for x in (state, detail) if x)))
-    return T.h2("GPUs") + T.bar_rows(items)
+    return T.h2("GPUs") + T.bar_rows(items) + _nvidia(r)
+
+
+def _nvidia(r: Result) -> str:
+    rows = r.facts.get("nvidia", [])
+    if not rows:
+        return ""
+    out = []
+    for x in rows:
+        if x["state"] == "unknown":
+            out.append([x["node"], "", "", "", "", ("couldn't check", "#9a6700")])
+            continue
+        held = ("not held: " + x["unheld"], "#9a6700") if x["unheld"] else ("held", T.GREEN) if x["installed"] else "—"
+        gpus = f"{x['gpus_driver'] or '?'} / {x['gpus_pci'] or '?'}" + (f" / {x['expected']}" if x["expected"] else "")
+        nxt = x["next_module"] or "none"
+        word = {"ok": ("OK", T.GREEN), "warn": ("warning", "#9a6700"), "crit": ("CRITICAL", T.RED)}[x["state"]]
+        out.append([x["node"], x["driver_pkgs"] or "—",
+                    x["loaded"] if x["loaded"] == x["installed"] else f"{x['loaded'] or '—'} → {x['installed'] or '—'}",
+                    held, gpus + f" · next kernel: {nxt}", word])
+    return (T.h2("NVIDIA drivers") + T.table(["Node", "Package", "Driver (loaded → installed)", "Hold",
+                                               "GPUs (driver / PCI / expected)", ""], out, mono_cols=(1, 2),
+                                              widths=("", "", "", "", "", "80"), nowrap_cols=(5,))
+            + T.note("Checked on each node over ssh (nvidia-driver-probe.sh). Different drivers on different nodes are "
+                     "expected; a loaded module older than the installed driver is not."))
 
 
 def _longhorn(r: Result, now: dt.datetime) -> str:

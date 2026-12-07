@@ -3,7 +3,11 @@ Nothing here touches a cluster, the network, mail or socdocs."""
 
 import datetime as dt
 import json
+import os
+import subprocess
+from pathlib import Path
 
+import pytest
 
 from lobot_status import checks, report
 from lobot_status import config as C
@@ -85,6 +89,13 @@ class FakeProbe:
         self.tls = kw.get("tls", NOW + dt.timedelta(days=60))
         self.kcerts = kw.get("kcerts", {"apiserver.crt": NOW + dt.timedelta(days=200)})
         self.fail = kw.get("fail", set())
+        self.nv = kw.get("nv", {})                       # node -> probe output, or an exception; else healthy
+
+    def nvidia_driver(self, node_name):
+        got = self.nv.get(node_name)
+        if isinstance(got, Exception):
+            raise got
+        return got if got is not None else nv_out(gpus=C.GPU_COUNTS.get(node_name, 2))
 
     def now(self):
         return NOW
@@ -152,6 +163,23 @@ class FakeProbe:
 
     def runtime_setting(self):
         return "".join(f'<option value="{i}">x</option>' for i in self.images)
+
+
+def nv_out(complete=True, **kw):
+    """What nvidia-driver-probe.sh prints on a healthy node, with kw changed."""
+    gpus = kw.pop("gpus", 4)
+    f = {"probe_version": "1", "loaded": "580.95.05", "installed": "580.95.05", "driver_pkgs": "nvidia-driver-580-open",
+         "unheld": "", "smi_rc": "0", "smi_error": "", "gpus_driver": str(gpus), "gpus_pci": str(gpus),
+         "running_kernel": "6.8.0-90-generic", "next_kernel": "6.8.0-90-generic", "next_module": "580.95.05",
+         "blacklist": "0"}
+    f.update({k: str(v) for k, v in kw.items()})
+    return "".join(f"{k}={v}\n" for k, v in f.items()) + ("probe_complete=1\n" if complete else "")
+
+
+@pytest.fixture(autouse=True)
+def _gpu_counts(monkeypatch):
+    """The made-up cluster's GPUs, not lobot's real baseline (whose nodes would all be "gone" here)."""
+    monkeypatch.setattr(C, "GPU_COUNTS", {"gpu1": 4, "gpu2": 2})
 
 
 def keys(r, sev=None):
@@ -537,3 +565,197 @@ def test_a_disk_full_on_purpose_can_have_its_own_limit(monkeypatch):
     assert "lh:disk:pluto:default-disk-1" not in keys(r) and "lh:disk:gpu1:default-disk-1" in keys(r, "warn")
     assert keys(checks.run(FakeProbe(lnodes=[lh_node("pluto", 92)])), "warn") >= {"lh:disk:pluto:default-disk-1"}
     assert "lh:disk:pluto:default-disk-1" in keys(checks.run(FakeProbe(lnodes=[lh_node("pluto", 96)])), "crit")
+
+
+# ── NVIDIA drivers ──────────────────────────────────────────────────────────────
+
+def nv(r, node="gpu1"):
+    return [f for f in r.findings if f.key.startswith(f"nv:{node}:")]
+
+
+def test_nvidia_healthy_cluster():
+    r = checks.run(FakeProbe())
+    assert not [f for f in r.findings if f.key.startswith("nv:") and f.sev != "note"]
+    assert [x["state"] for x in r.facts["nvidia"]] == ["ok", "ok"]
+    assert "nv:blacklist" in keys(r, "note")            # shown in the report, never mailed
+    assert "NVIDIA drivers" in report.report_html(r, State(), False, NOW)
+
+
+def test_nvidia_mismatch_is_one_critical_alert_for_the_node():
+    """giza, 2026-12-07: a new driver on disk under the old loaded module."""
+    out = nv_out(loaded="580.178.04", installed="580.196.07", smi_rc=18, gpus_driver=0, gpus_pci=4,
+                 smi_error="Failed to initialize NVML: Driver/library version mismatch", next_module="580.196.07")
+    r = checks.run(FakeProbe(nv={"gpu1": out}))
+    fs = nv(r)
+    assert [(f.key, f.sev) for f in fs] == [("nv:gpu1:driver", "crit")]
+    t = fs[0].text
+    assert t.startswith("gpu1: NVIDIA driver/library mismatch: 580.178.04 loaded, 580.196.07 installed")
+    assert "nvidia-smi failed (Failed to initialize NVML" in t and "sees 0 of the 4 GPUs" in t
+    assert "kubectl cordon gpu1" in t and "a reboot will fix it" in t
+
+
+def test_nvidia_mismatch_without_a_module_for_the_next_kernel_says_fix_that_first():
+    out = nv_out(loaded="580.178.04", installed="580.196.07", smi_rc=18, gpus_driver=0, next_module="")
+    t = nv(checks.run(FakeProbe(nv={"gpu1": out})))[0].text
+    assert "give the newest kernel a matching NVIDIA module first" in t
+    assert "don't reboot yet: the newest kernel, 6.8.0-90-generic, has no NVIDIA module" in t
+
+
+def test_nvidia_unheld_package_is_a_warning_with_the_fix():
+    r = checks.run(FakeProbe(nv={"gpu2": nv_out(unheld="nvidia-driver-580-open", gpus=2)}))
+    (f,) = nv(r, "gpu2")
+    assert f.sev == "warn" and "nvidia-driver-580-open isn't held" in f.text
+    assert "sudo apt-mark hold nvidia-driver-580-open (no reboot needed)" in f.text
+
+
+def test_nvidia_no_driver_package():
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(installed="", driver_pkgs="", next_module="580.95.05")})))
+    assert f.sev == "warn" and "no nvidia-driver-* package" in f.text
+
+
+def test_nvidia_smi_timeout():
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(smi_rc=124, gpus_driver=0)})))
+    assert f.sev == "crit" and "nvidia-smi failed (timed out)" in f.text
+
+
+def test_nvidia_gpu_gone_from_the_bus():
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(gpus=3)})))     # expected 4
+    assert f.sev == "warn" and "3 GPUs on the PCI bus, 4 expected" in f.text
+
+
+def test_nvidia_driver_cant_see_every_gpu():
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(gpus_driver=3, gpus_pci=4)})))
+    assert f.sev == "crit" and "sees 3 of the 4 GPUs" in f.text
+
+
+def test_nvidia_next_kernel_has_no_module():
+    (f,) = nv(checks.run(FakeProbe(nv={"gpu1": nv_out(next_kernel="6.8.0-91-generic", next_module="")})))
+    assert f.sev == "warn" and "don't reboot yet: the newest kernel, 6.8.0-91-generic, has no NVIDIA module" in f.text
+
+
+def test_nvidia_ssh_failure_and_truncated_output_are_unknown_never_ok():
+    r = checks.run(FakeProbe(nv={"gpu1": ProbeError("ssh croot@gpu1.cs.queensu.ca: Permission denied (publickey)"),
+                                 "gpu2": nv_out(complete=False)}))
+    assert {f.key for f in nv(r, "gpu1")} == {"nv:gpu1:unknown"}
+    assert {f.key for f in nv(r, "gpu2")} == {"nv:gpu2:unknown"}
+    assert "cut short" in nv(r, "gpu2")[0].text
+    assert all(f.sev == "warn" and f.grace == 60 for f in nv(r, "gpu1") + nv(r, "gpu2"))
+    assert [x["state"] for x in r.facts["nvidia"]] == ["unknown", "unknown"]
+
+
+def test_nvidia_runtime_failure_in_a_pod():
+    p = pod("jupyter-dil", component="singleuser-server", node_name="gpu2", ready=False, user="dil",
+            waiting="RunContainerError")
+    p["status"]["containerStatuses"][0]["state"]["waiting"]["message"] = (
+        "nvidia-container-cli.real: initialization error: nvml error: driver/library version mismatch")
+    r = checks.run(FakeProbe(pods=FakeProbe().pods + [p]))
+    (f,) = nv(r, "gpu2")
+    assert f.sev == "crit" and "jhub/jupyter-dil" in f.text and "NVIDIA runtime" in f.text
+
+
+def test_nvidia_baseline_node_gone_or_unlabelled(monkeypatch):
+    monkeypatch.setattr(C, "GPU_COUNTS", {"gpu1": 4, "gpu2": 2, "oldbox": 8, "lobot": 1})
+    r = checks.run(FakeProbe())
+    assert {"nv:oldbox:gone", "nv:lobot:unlabelled"} <= keys(r, "warn")
+
+
+def test_nvidia_no_expected_count_skips_only_that_rule(monkeypatch):
+    monkeypatch.setattr(C, "GPU_COUNTS", {"gpu1": 4})
+    r = checks.run(FakeProbe(nv={"gpu2": nv_out(gpus=1)}))
+    assert not nv(r, "gpu2") and "nv:nocount" in keys(r, "note")
+
+
+def test_nvidia_can_be_switched_off(monkeypatch):
+    monkeypatch.setattr(C, "NVIDIA", False)
+    r = checks.run(FakeProbe(nv={"gpu1": nv_out(loaded="1", installed="2")}))
+    assert not [f for f in r.findings if f.key.startswith("nv:")]
+
+
+def test_nvidia_alert_once_then_cleared(tmp_path):
+    bad = nv_out(loaded="580.178.04", installed="580.196.07", smi_rc=18, gpus_driver=0)
+    st = State(path=tmp_path / "s.json")
+    first = st.update(checks.run(FakeProbe(nv={"gpu1": bad})).findings, NOW)
+    assert [(c.kind, c.key) for c in first] == [("started", "nv:gpu1:driver")]
+    assert st.update(checks.run(FakeProbe(nv={"gpu1": bad})).findings, NOW + dt.timedelta(hours=1)) == []
+    gone = st.update(checks.run(FakeProbe()).findings, NOW + dt.timedelta(hours=2))
+    assert [(c.kind, c.key) for c in gone] == [("cleared", "nv:gpu1:driver")]
+
+
+def test_nvidia_unreachable_node_keeps_only_its_own_problems_open(tmp_path):
+    st = State(path=tmp_path / "s.json")
+    st.update(checks.run(FakeProbe(nv={"gpu1": nv_out(smi_rc=124), "gpu2": nv_out(smi_rc=124, gpus=2)})).findings, NOW)
+    later = checks.run(FakeProbe(nv={"gpu1": ProbeError("ssh: connection timed out")})).findings
+    ch = st.update(later, NOW + dt.timedelta(hours=1))
+    assert [(c.kind, c.key) for c in ch] == [("cleared", "nv:gpu2:driver")]   # not gpu1's: it only seems gone
+    assert "nv:gpu1:driver" in st.open
+
+
+def test_nvidia_probe_uses_ssh_batchmode_and_the_full_name(monkeypatch):
+    from lobot_status import probe as P
+    seen = {}
+
+    def run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 255, b"", b"croot@gpu1.cs.queensu.ca: Permission denied (publickey).\n")
+    monkeypatch.setattr(P.subprocess, "run", run)
+    with pytest.raises(ProbeError, match="Permission denied"):
+        P.Probe().nvidia_driver("gpu1")
+    assert "BatchMode=yes" in seen["cmd"] and seen["cmd"][-2:] == ["croot@gpu1.cs.queensu.ca", "bash -s"]
+
+
+# The probe script itself, on made-up commands (dpkg-query, nvidia-smi, lspci, modinfo...): no NVIDIA needed.
+
+def _run_probe(tmp_path, dpkg, smi="GPU 0: A40\nGPU 1: A40\n", smi_rc=0, lspci=2, loaded="580.95.05",
+               modules=None):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    modules = modules if modules is not None else {"6.8.0-90-generic": "580.95.05"}
+    for k in list(modules) + ["6.8.0-50-generic"]:
+        (boot / f"vmlinuz-{k}").write_text("")
+    (tmp_path / "version").write_text(loaded + "\n")
+    mods = " ".join(f'{k})echo {v};;' for k, v in modules.items() if v)
+    pci = "".join(f"0{i}:00.0 3D controller: NVIDIA Corporation\\n" for i in range(lspci))
+    scripts = {
+        "dpkg-query": f"printf '%s' '{dpkg}'",
+        "timeout": f'shift 3; printf "{smi}"; exit {smi_rc}',
+        "lspci": f'printf "{pci}"',
+        "modinfo": f'case "$2" in {mods} *) exit 1;; esac',
+        "apt-config": "echo 'APT::Periodic::Enable \"1\";'",
+        "uname": "echo 6.8.0-90-generic",
+    }
+    for name, body in scripts.items():
+        f = stub / name
+        f.write_text(f"#!/bin/bash\n{body}\n")
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "NV_SYS": str(tmp_path / "version"),
+           "NV_BOOT": str(boot)}
+    script = Path(checks.__file__).with_name("nvidia-driver-probe.sh")
+    p = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=30)
+    return checks.parse_kv(p.stdout)
+
+
+def test_probe_script_healthy_and_held(tmp_path):
+    f = _run_probe(tmp_path, "hi  nvidia-driver-580-open 580.95.05-0ubuntu1\n")
+    assert f["probe_complete"] == "1" and f["installed"] == "580.95.05" and f["unheld"] == ""
+    assert (f["gpus_driver"], f["gpus_pci"], f["smi_rc"]) == ("2", "2", "0")
+    assert (f["next_kernel"], f["next_module"], f["blacklist"]) == ("6.8.0-90-generic", "580.95.05", "0")
+    assert not checks.nvidia_rules(f, 2)
+
+
+def test_probe_script_hold_on_the_wrong_variant(tmp_path):
+    """giza, debwewin and metroidblackwelltest hold a variant that isn't installed: that protects nothing."""
+    f = _run_probe(tmp_path, "hn  nvidia-driver-580-server-open 580.95.05-0ubuntu1\n"
+                             "ii  nvidia-driver-580-open 580.95.05-0ubuntu1\n")
+    assert f["driver_pkgs"] == "nvidia-driver-580-open" and f["unheld"] == "nvidia-driver-580-open"
+
+
+def test_probe_script_mismatch(tmp_path):
+    f = _run_probe(tmp_path, "ii  nvidia-driver-580-open 580.196.07-0ubuntu1\n", loaded="580.178.04",
+                   smi="Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 580.196\n",
+                   smi_rc=18, modules={"6.8.0-90-generic": "580.196.07"})
+    assert (f["loaded"], f["installed"], f["smi_rc"], f["gpus_driver"]) == ("580.178.04", "580.196.07", "18", "0")
+    assert f["smi_error"] == "Failed to initialize NVML: Driver/library version mismatch"
+    sevs = [s for s, _ in checks.nvidia_rules(f, 2)]
+    assert sevs == ["crit", "crit", "crit", "warn"]       # mismatch, nvidia-smi, GPUs unseen; not held

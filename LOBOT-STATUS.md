@@ -27,6 +27,10 @@ too, so its report gives the whole picture.
 | | The hub or proxy pod restarted in the last 24 hours (a hub restart loses the open-file limit patch) | warning | — |
 | | A user's server hasn't started after 15 min, or is stuck pulling or crash-looping (with Kubernetes' reason, e.g. "Insufficient nvidia.com/gpu") | warning | — |
 | GPUs | A GPU node offers no GPUs to pods (NVIDIA device plugin or GPU operator broken) | warning | 30 min |
+| | **NVIDIA driver** (each GPU node over ssh, see [NVIDIA drivers](#nvidia-drivers)): the loaded module isn't the installed driver (driver/library mismatch: new GPU containers fail), `nvidia-smi` fails or times out, the driver sees fewer GPUs than the PCI bus, or a pod failed in the NVIDIA runtime | critical | — |
+| | The installed `nvidia-driver-*` package isn't held (or none is installed); the newest kernel in `/boot` has no matching NVIDIA module (don't reboot yet); fewer GPUs on the PCI bus than `GPU_COUNTS` expects | warning | — |
+| | A GPU node couldn't be checked (ssh failed or timed out, or its answer was cut short): never counted as OK | warning | 60 min |
+| | A node in `GPU_COUNTS` is no longer in the cluster, or isn't shown as a GPU node | warning | — / 30 min |
 | Longhorn | A volume is faulted | critical | — |
 | | A volume is degraded (normal for a while after a node reboot, while it rebuilds) | warning | 60 min |
 | | A Longhorn disk is ≥ 80 % full (≥ 90 %: critical) | warning | 30 min |
@@ -45,11 +49,14 @@ too, so its report gives the whole picture.
 | | A check couldn't run (kubectl failed, etc.) | warning | 60 min |
 
 **Notes** appear in the report but are never mailed. They cover cordoned nodes, pods that have held GPUs for over
-7 days (the idle culler stops servers after 72 hours idle, so these are in use), and volumes with no backup recorded.
+7 days (the idle culler stops servers after 72 hours idle, so these are in use), volumes with no backup recorded,
+GPU nodes with no `unattended-upgrades` blacklist for NVIDIA, and GPU nodes with no expected count in `GPU_COUNTS`.
 
 The report also shows:
 - the running servers (user, node, GPUs, when started);
 - GPUs in use against free on each node;
+- each GPU node's NVIDIA driver: package, loaded and installed versions, hold, GPUs seen by the driver / on the
+  PCI bus / expected, and the newest kernel's NVIDIA module;
 - the fullest Longhorn disks;
 - which nodes have each image (spawn form and auto-pull);
 - how many days each certificate has left.
@@ -72,10 +79,51 @@ is mailed again as "worse". One run sends one email, listing what's new, what cl
 a link to the report.
 
 **If a check couldn't run** (kubectl timed out, say), nothing clears that run: its problems would only *seem* to
-have gone.
+have gone. **If one GPU node couldn't be checked** (ssh failed), only that node's NVIDIA problems stay open; the rest
+of the cluster clears as usual.
 
 The open problems and the last 8 days of started/cleared are kept in `/var/lib/lobot-status/state.json`. The
 daily report's "Last 24 hours" comes from there.
+
+## NVIDIA drivers
+
+On 2026-12-07 a user's server wouldn't start on giza: `nvidia-container-cli: … nvml error: driver/library version
+mismatch`. Three days earlier `unattended-upgrade` had put a new driver on disk (580.178.04 → 580.196.07) while the
+old kernel module stayed loaded. New GPU containers can't start like that, but the node still takes pods, and
+nothing noticed. The driver package wasn't `apt-mark hold`ed, which is what let it happen.
+
+Every run, lobot-status sends `lobot_status/nvidia-driver-probe.sh` to each GPU node over ssh, as croot (`ssh
+croot@<node>.cs.queensu.ca bash -s`, `BatchMode=yes`, 60 s per node, 8 nodes at once). Nothing is installed on the
+nodes. The probe needs no root and changes nothing: it prints `key=value` facts (loaded and installed versions,
+which installed driver packages aren't held, `nvidia-smi -L`, NVIDIA GPUs on the PCI bus, the newest kernel's NVIDIA
+module), and lobot-status decides what's a problem. The GPU nodes are the ones Kubernetes shows with GPUs (so new
+nodes are covered), plus any in `GPU_COUNTS`.
+
+Each node gets **one** problem, as bad as its worst rule, with the mismatch as the headline. A mismatch normally
+also makes `nvidia-smi` fail and the driver see no GPUs; that's one mail, not three. It also catches pods whose
+containers failed in the NVIDIA runtime, though JupyterHub may delete one before the next run sees it.
+
+Things it deliberately doesn't do:
+- **No remediation.** It never cordons, drains, reboots or runs `apt`. A reboot ends users' sessions, and a
+  Longhorn volume with its only replica there goes offline with the node.
+- **No comparing nodes.** Different drivers on different nodes are expected (metroidblackwelltest is on 595, some
+  use `-server-open`); only versions within a node are compared.
+- **Not `apt-mark showhold`.** That also lists holds on packages that aren't installed, which protect nothing
+  (giza, debwewin and metroidblackwelltest each hold a variant they don't run). The probe checks that the
+  *installed* package is held.
+- **Not `nvidia.com/gpu`** for GPU counts: MIG and time-slicing change it. `GPU_COUNTS` is physical GPUs.
+- **No exception for cordoned nodes.** A node mid-upgrade alerts; a node left cordoned by accident shouldn't hide one.
+
+**When it mails a mismatch:**
+
+1. `kubectl cordon <node>`.
+2. Make sure the newest kernel has a matching NVIDIA module. The mail says whether it does ("a reboot will fix it"),
+   and a separate "don't reboot yet" line says if it doesn't. If not, fix that before rebooting.
+3. Warn the node's users, including anyone whose only Longhorn replica is there. Then drain and reboot.
+4. Check `nvidia-smi` and the hold (`dpkg -l 'nvidia-driver-*'`: `hi`, not `ii`), then `kubectl uncordon <node>`.
+
+**When it mails a missing hold:** on the node, `sudo apt-mark hold <package>` (the mail names it). If the loaded
+and installed versions still match, no reboot is needed.
 
 ## Install (on lobot)
 
@@ -137,7 +185,17 @@ certificates in `/etc/kubernetes/pki` are world-readable (only their private key
         systemctl list-timers lobot-status.timer
         journalctl -u lobot-status -n 30        # what the last run printed
 
-5. **Zabbix** (from a Mac with the qsc-zabbix repo): `changes/020_lobot_status.py`, then `--apply`. It makes the
+5. **ssh to the GPU nodes**, for the NVIDIA driver check. croot needs a key that reaches `croot@<node>.cs.queensu.ca`
+    with no password, in a non-interactive run (no ssh agent). Check one node, then all, as the service will:
+
+        sudo -u croot env -u SSH_AUTH_SOCK ssh -o BatchMode=yes -o ConnectTimeout=5 croot@giza.cs.queensu.ca 'bash -s' \
+          < /opt/Lobot/tools/lobot_status/nvidia-driver-probe.sh
+        cd /opt/Lobot/tools && sudo -u croot env -u SSH_AUTH_SOCK python3 -m lobot_status --dry-run | grep -i nvidia
+
+    The first should end `probe_complete=1`. A node ssh can't reach shows as "Couldn't check the NVIDIA driver on
+    …" (a warning, never OK). `NVIDIA=false` turns the check off.
+
+6. **Zabbix** (from a Mac with the qsc-zabbix repo): `changes/020_lobot_status.py`, then `--apply`. It makes the
     template and links it to `lobot.cs.queensu.ca`. Its agent runs in a pod and reads the file through
     `/hostfs/root`.
 
@@ -175,6 +233,11 @@ or set `LOBOT_STATUS_<KEY>` in the environment (a drop-in for the service).
 | `AUTO_PULL_CACHE` | `/opt/Lobot/tools/pull-digests` | auto-pull-images' record of what it pulled where |
 | `AUTO_PULL_CONF` | `/opt/Lobot/tools/auto-pull-images.conf` | |
 | `GPU_POD_LONG_DAYS` | `7` | the note about pods holding GPUs |
+| `NVIDIA` | `true` | `false`: skip the NVIDIA driver check |
+| `GPU_COUNTS` | the 14 GPU nodes of 2026-12-07 (`bootstrap=4 debwewin=8 … titan=7`, in `config.py`) | physical GPUs each node should have on its PCI bus; space-separated `node=count`, and the whole list (it replaces the default). A node not listed skips only that rule |
+| `NODE_DOMAIN` | `cs.queensu.ca` (or `LOBOT_NODE_DOMAIN`, as auto-pull-images) | short node names don't resolve from lobot |
+| `NODE_SSH_USER` | `croot` | as auto-pull-images; empty for ssh's default |
+| `NVIDIA_TIMEOUT`, `NVIDIA_PARALLEL` | `60`, `8` | seconds per node (ssh and all); nodes at once |
 
 ## Commands
 
@@ -215,6 +278,7 @@ first one.
 | File | |
 |---|---|
 | `lobot_status/checks.py` | the checks |
+| `lobot_status/nvidia-driver-probe.sh` | sent to each GPU node over ssh; read-only, prints facts |
 | `lobot_status/probe.py` | everything it reads from the cluster and the network (the tests replace it) |
 | `lobot_status/state.py` | started / cleared |
 | `lobot_status/report.py` | the report, the email and zabbix.json |

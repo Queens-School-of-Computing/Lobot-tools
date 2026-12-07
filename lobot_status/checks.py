@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import config as C
@@ -78,6 +79,12 @@ def _cond(obj: dict, kind: str) -> str | None:
     return None
 
 
+def _is_gpu_node(n: dict) -> bool:
+    cap = n.get("status", {}).get("capacity", {})
+    return any(v.isdigit() and int(v) for k, v in cap.items() if k.startswith("nvidia.com/")) \
+        or (n["metadata"].get("labels") or {}).get("nvidia.com/gpu.present") == "true"
+
+
 def _norm_image(name: str) -> str:
     for p in ("docker.io/library/", "docker.io/"):
         if name.startswith(p):
@@ -110,6 +117,7 @@ def run(probe: Probe | None = None) -> Result:
         groups += [("JupyterHub", lambda: check_hub(r, now, pods, probe)), ("pods", lambda: check_pods(r, now, pods))]
     groups.append(("Longhorn", lambda: check_longhorn(r, now, probe)))
     if nodes is not None:
+        groups.append(("NVIDIA drivers", lambda: check_nvidia(r, now, nodes, pods or [], probe)))
         groups.append(("images", lambda: check_images(r, now, nodes, probe)))
     groups.append(("certificates", lambda: check_certs(r, now, probe)))
     groups.append(("lobot-collector", lambda: check_collector(r, now, probe)))
@@ -142,7 +150,7 @@ def check_nodes(r: Result, now, nodes: list, pods: list) -> None:
         st = n.get("status", {})
         alloc = {k: int(v) for k, v in st.get("allocatable", {}).items() if k.startswith("nvidia.com/") and v.isdigit()}
         cap = {k: int(v) for k, v in st.get("capacity", {}).items() if k.startswith("nvidia.com/") and v.isdigit()}
-        is_gpu = any(cap.values()) or labels.get("nvidia.com/gpu.present") == "true"
+        is_gpu = any(cap.values()) or _is_gpu_node(n)
         ready = _cond(n, "Ready") == "True"
         cordoned = bool(n.get("spec", {}).get("unschedulable"))
         control = "node-role.kubernetes.io/control-plane" in labels
@@ -174,6 +182,164 @@ def check_nodes(r: Result, now, nodes: list, pods: list) -> None:
     r.facts["gpus"] = {"used": sum(x["gpu_used"] for x in gpu_rows), "total": sum(x["gpu_total"] for x in gpu_rows),
                        "nodes": len(gpu_rows),
                        "nodes_out": sum(1 for x in gpu_rows if not x["ready"] or x["cordoned"])}
+
+
+# ── NVIDIA drivers ──────────────────────────────────────────────────────────────
+# On 2026-12-07 giza's servers wouldn't start ("nvml error: driver/library version mismatch"): unattended-upgrade had
+# put a new driver on disk three days earlier, under the old loaded module, and the node kept taking pods. The
+# package wasn't held. nvidia-driver-probe.sh reports the facts from each GPU node; nvidia_rules() judges them.
+# Alert only: nothing here cordons, drains, reboots or touches apt.
+
+NV_RUNTIME_RE = re.compile(r"nvidia-container-cli|nvml error|nvidia-container-runtime", re.I)
+NV_FIELDS = ("loaded", "installed", "driver_pkgs", "unheld", "smi_rc", "smi_error", "gpus_driver", "gpus_pci",
+             "running_kernel", "next_kernel", "next_module", "blacklist")
+
+
+def parse_kv(text: str) -> dict[str, str]:
+    """The probe's key=value lines, split on the first "=" (never eval'd)."""
+    out = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k.strip():
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _int(s) -> int | None:
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def nvidia_rules(f: dict, expected: int | None) -> list[tuple[str, str]]:
+    """(severity, what) for every rule the probe's facts match, the mismatch first. Versions are compared only within
+    a node: different drivers on different nodes are expected."""
+    out = []
+    loaded, installed = f.get("loaded", ""), f.get("installed", "")
+    rc, gd, gp = _int(f.get("smi_rc")), _int(f.get("gpus_driver")), _int(f.get("gpus_pci"))
+    nk, nm = f.get("next_kernel", ""), f.get("next_module", "")
+    if loaded and installed and loaded != installed:
+        out.append(("crit", f"driver/library mismatch: {loaded} loaded, {installed} installed. "
+                            f"New GPU containers will fail"))
+    if rc != 0:
+        why = "timed out" if rc in (124, 137) else f.get("smi_error") or f"exit {f.get('smi_rc') or '?'}"
+        out.append(("crit", f"nvidia-smi failed ({why})"))
+    if gp is not None and gd is not None and gd < gp:
+        out.append(("crit", f"the driver sees {gd} of the {gp} GPUs on the PCI bus"))
+    if f.get("unheld"):
+        out.append(("warn", f"{f['unheld']} isn't held, so unattended-upgrades can replace it under the loaded module"))
+    if not installed:
+        out.append(("warn", "no nvidia-driver-* package is installed, so no hold can protect the driver"))
+    if nk and (not nm or (installed and nm != installed)):
+        out.append(("warn", f"don't reboot yet: the newest kernel, {nk}, has "
+                            + (f"NVIDIA module {nm}, not {installed}" if nm else "no NVIDIA module")))
+    if expected is not None and gp is not None and gp < expected:
+        out.append(("warn", f"{gp} GPUs on the PCI bus, {expected} expected: one has gone"))
+    return out
+
+
+def _nv_fix(name: str, f: dict, items: list) -> str:
+    """What to do, for the mail."""
+    loaded, installed, nk, nm = (f.get(k, "") for k in ("loaded", "installed", "next_kernel", "next_module"))
+    if loaded and installed and loaded != installed:
+        boot = ("the newest kernel has the matching module, so a reboot will fix it" if nk and nm == installed
+                else "give the newest kernel a matching NVIDIA module first")
+        return (f"kubectl cordon {name}; {boot}; warn its users (and anyone whose only Longhorn replica is there), "
+                f"drain and reboot; check nvidia-smi and the hold; kubectl uncordon {name}")
+    if items[0][0] == "warn" and f.get("unheld"):
+        return f"on {name}: sudo apt-mark hold {f['unheld']}" + (" (no reboot needed)" if loaded == installed else "")
+    return ""
+
+
+def _nv_ask(probe: Probe, name: str) -> tuple[str | None, str | None]:
+    try:
+        return probe.nvidia_driver(name), None
+    except ProbeError as ex:
+        return None, str(ex)
+    except Exception as ex:  # noqa: BLE001  (one node's surprise mustn't stop the others)
+        return None, f"{type(ex).__name__}: {ex}"
+
+
+def check_nvidia(r: Result, now, nodes: list, pods: list, probe: Probe) -> None:
+    """The NVIDIA driver on every GPU node (nvidia-driver-probe.sh over ssh, in parallel), and pods that failed in
+    the NVIDIA runtime. One problem per node, keyed nv:<node>:driver, as bad as its worst rule. A node that couldn't be
+    checked is nv:<node>:unknown, never OK, and keeps that node's other problems open (state.py)."""
+    rows: list = []
+    r.facts["nvidia"] = rows
+    if not C.NVIDIA:
+        return
+    names = {n["metadata"]["name"] for n in nodes}
+    labelled = {n["metadata"]["name"] for n in nodes if _is_gpu_node(n)}
+    targets = sorted(labelled | (set(C.GPU_COUNTS) & names))
+    for name in sorted(set(C.GPU_COUNTS) - names):
+        r.add(f"nv:{name}:gone", "GPUs", "warn",
+              f"{name} has an expected GPU count (GPU_COUNTS) but isn't a node in the cluster any more. "
+              f"If it's retired, take it out of GPU_COUNTS in /etc/lobot-status.conf")
+    for name in sorted((set(C.GPU_COUNTS) & names) - labelled):
+        r.add(f"nv:{name}:unlabelled", "GPUs", "warn",
+              f"{name} should have {C.GPU_COUNTS[name]} GPUs but Kubernetes doesn't show it as a GPU node "
+              f"(no nvidia.com/gpu.present label, no GPUs offered): NVIDIA GPU feature discovery / device plugin?",
+              grace=30)
+
+    runtime: dict[str, list] = {}       # node -> "ns/pod: message"; JupyterHub may delete these before we look
+    for p in pods:
+        st, md = p.get("status", {}), p["metadata"]
+        for cs in (st.get("initContainerStatuses") or []) + (st.get("containerStatuses") or []):
+            msgs = (((cs.get("state") or {}).get("waiting") or {}).get("message"),
+                    ((cs.get("lastState") or {}).get("terminated") or {}).get("message"))
+            msg = next((m for m in msgs if m and NV_RUNTIME_RE.search(m)), None)
+            if msg:
+                runtime.setdefault(p.get("spec", {}).get("nodeName") or "?", []).append(
+                    f"{md.get('namespace')}/{md['name']}: {msg.strip()[:200]}")
+                break
+
+    answers: dict = {}
+    if targets:
+        with ThreadPoolExecutor(max_workers=max(1, C.NVIDIA_PARALLEL)) as pool:
+            answers = dict(zip(targets, pool.map(lambda n: _nv_ask(probe, n), targets)))
+
+    no_blacklist, no_count = [], []
+    for name in sorted(set(targets) | set(runtime)):
+        expected = C.GPU_COUNTS.get(name)
+        row = {"node": name, "expected": expected, "state": "ok", "error": "", **{k: "" for k in NV_FIELDS}}
+        rows.append(row)
+        items: list = []
+        f: dict = {}
+        if name in answers:
+            text, err = answers[name]
+            f = parse_kv(text or "")
+            if err is None and f.get("probe_complete") != "1":
+                err = f"its answer was cut short ({len(f)} of {len(NV_FIELDS) + 2} lines)"
+            if err:
+                row.update(state="unknown", error=err)
+                r.add(f"nv:{name}:unknown", "GPUs", "warn", f"Couldn't check the NVIDIA driver on {name}: {err[:200]}",
+                      grace=60)
+            else:
+                row.update({k: f.get(k, "") for k in NV_FIELDS})
+                items = nvidia_rules(f, expected)
+                if f.get("blacklist") == "0":
+                    no_blacklist.append(name)
+                if expected is None:
+                    no_count.append(name)
+        items += [("crit", f"a pod failed in the NVIDIA runtime ({m})") for m in runtime.get(name, [])]
+        if not items:
+            continue
+        items.sort(key=lambda i: SEV_ORDER[i[0]])           # stable: the mismatch stays the headline
+        sev = items[0][0]
+        row["state"] = sev if row["state"] == "ok" else row["state"]
+        row["problems"] = [t for _, t in items]
+        text = f"{name}: NVIDIA {items[0][1]}"
+        if len(items) > 1:
+            text += ". Also: " + "; ".join(t for _, t in items[1:])
+        fix = _nv_fix(name, f, items)
+        r.add(f"nv:{name}:driver", "GPUs", sev, text + (f". Fix: {fix}" if fix else ""))
+    if no_blacklist:
+        r.add("nv:blacklist", "GPUs", "note", "No unattended-upgrades Package-Blacklist for NVIDIA on "
+              + ", ".join(no_blacklist) + " (the hold is what protects them)")
+    if no_count:
+        r.add("nv:nocount", "GPUs", "note", "No expected GPU count for " + ", ".join(no_count)
+              + ": add it to GPU_COUNTS in /etc/lobot-status.conf to notice a GPU going missing")
 
 
 def _waiting(p: dict) -> str:

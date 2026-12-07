@@ -19,6 +19,9 @@ class ProbeError(Exception):
     pass
 
 
+NV_SCRIPT = Path(__file__).with_name("nvidia-driver-probe.sh")
+
+
 def _cert_end(pem: bytes) -> dt.datetime:
     p = subprocess.run(["openssl", "x509", "-noout", "-enddate"], input=pem, capture_output=True, timeout=10)
     m = re.search(rb"notAfter=(.+)", p.stdout)
@@ -183,6 +186,26 @@ class Probe:
         if not row or not row[0]:
             raise ProbeError(f"{C.METRICS_DB} has no snapshots")
         return dt.datetime.fromisoformat(row[0].replace("Z", "+00:00"))
+
+    def nvidia_driver(self, node: str) -> str:
+        """nvidia-driver-probe.sh's key=value lines from a GPU node, over ssh (sent on stdin; nothing is installed
+        there). ProbeError when ssh can't reach it or it doesn't answer in time; whether the answer is whole is for
+        the check to judge. BatchMode: a missing key fails instead of waiting for a password."""
+        host = node if "." in node else f"{node}.{C.NODE_DOMAIN}"
+        target = f"{C.NODE_SSH_USER}@{host}" if C.NODE_SSH_USER else host
+        try:
+            with NV_SCRIPT.open("rb") as script:
+                p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                                    "-o", "StrictHostKeyChecking=accept-new", "--", target, "bash -s"],
+                                   stdin=script, capture_output=True, timeout=C.NVIDIA_TIMEOUT)
+        except subprocess.TimeoutExpired as ex:
+            raise ProbeError(f"no answer from {host} in {C.NVIDIA_TIMEOUT} s") from ex
+        except OSError as ex:
+            raise ProbeError(str(ex)) from ex
+        if p.returncode == 255:      # ssh's own failure (the probe's last command, cat, exits 0)
+            err = p.stderr.decode(errors="replace").strip().splitlines()
+            raise ProbeError(f"ssh {target}: {err[-1] if err else 'failed'}")
+        return p.stdout.decode(errors="replace")
 
     def auto_pull_conf(self) -> str:
         """auto-pull-images.conf: which images it keeps on which nodes. "" if there's none."""
