@@ -1037,6 +1037,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: time-slicing-config-fine
+  namespace: gpu-operator
 data:
   a16: |-
     version: v1

@@ -1,7 +1,7 @@
 # Lobot GPU Sharing: Time-Slicing & MIG Configuration
 
 **Cluster:** Lobot (lobot.cs.queensu.ca)
-**Last updated:** 2026-06-03
+**Last updated:** 2026-12-10
 
 ---
 
@@ -11,7 +11,9 @@ Lobot uses two GPU sharing strategies depending on the hardware:
 
 | Strategy | Hardware | Nodes | Allocatable per node |
 |---|---|---|---|
-| Time-slicing | NVIDIA A16 (16GB × 4 per card) | `floppy` | 96 (`nvidia.com/gpu`) |
+| Time-slicing (`a16`, 4 replicas) | NVIDIA A16 (16GB × 4 per card) | `floppy` (lab `digilab`, 24 GPUs) | 96 (`nvidia.com/gpu`) |
+| Time-slicing (`a16`, 4 replicas) | NVIDIA A16 | `lobot-a16-1` (lab `lobot_a16`, 2 GPUs) | 8 (`nvidia.com/gpu`) |
+| None (whole GPUs) | NVIDIA A16 | `newtek` (lab `edemsmithbusiness`, 4 GPUs) | 4 (`nvidia.com/gpu`) |
 | MIG (`all-1g.24gb`) | RTX PRO 6000 Blackwell 96GB | `duotronic` | 8 (`nvidia.com/gpu`) |
 | MIG (`all-2g.48gb`) | RTX PRO 6000 Blackwell 96GB | `metroidblackwelltest` | 12 (`nvidia.com/gpu`) |
 
@@ -46,6 +48,45 @@ data:
 Each key in `data` is a named profile. The node label `nvidia.com/device-plugin.config=<key>` selects which profile applies to that node. `replicas: 4` on an A16 node with 24 physical GPUs yields 96 allocatable slices.
 
 To add a new time-slicing profile, add a new key to this ConfigMap and label the target node accordingly.
+
+### How time-sliced shares are handed out
+
+Checked against device plugin **v0.18.0** (the version in the cluster policy, 2026-12-10).
+
+- **Idle GPUs first.** For time-sliced GPUs the plugin always uses its "distributed" allocation
+  (`internal/rm/nvml_manager.go` → `distributedAlloc`): each share goes to the physical GPU with the fewest
+  shares already handed out. On `floppy` the first 24 GPU pods each get a GPU to themselves; sharing starts with
+  the 25th. There is no setting for this in v0.18.0; it is automatic for any time-sliced node.
+- **"In use" means a pod holds the share**, whether or not it is running anything on the GPU.
+- **Pods are never moved.** As pods end, GPUs can become uneven; only new pods fill the gaps.
+- **Multi-share requests spread out** across different GPUs while more than one GPU has free shares. When nearly
+  every GPU is full, a pod's shares can land on the same GPU. Asking for 2 shares does not guarantee 2 GPUs' worth of
+  compute.
+- **`failRequestsGreaterThanOne` is not set**, deliberately. Setting it makes the plugin reject any request for more
+  than 1 share (`UnexpectedAdmissionError`). digilab and lobot_a16 only offer 1, so it would change nothing today, but
+  it would break any lab that offers 2x+ on a time-sliced node. Labs that need several whole A16s belong on a node
+  without time-slicing, like `newtek`.
+
+What a user choosing **"1x A16 (16G)"** gets is a time-share of one 16 GB GPU, not a GPU of their own:
+
+- Up to 4 pods take turns on the GPU's compute.
+- **GPU memory is not split.** All pods on the GPU share its 16 GB; one user loading a 14 GB model can cause
+  out-of-memory errors for the others. Time-slicing has no memory limits, and the A16 does not support MIG.
+- Users can't tell they're sharing: the resource keeps the name `nvidia.com/gpu` (no `renameByDefault`), and
+  `nvidia-smi` inside the pod shows the whole GPU, including other pods' memory.
+- All pods on a GPU share a fault domain: if the GPU errors, they all fail.
+
+To see how many shares are in use on a node:
+
+```bash
+kubectl describe node floppy | grep -A8 "Allocated resources"
+```
+
+**Label oddity (2026-12-10):** `lobot-a16-1`'s `nvidia.com/gpu.product` label is `NVIDIA-A16-SHARED` (the suffix
+gpu-feature-discovery adds to time-sliced GPUs), but `floppy`'s is plain `NVIDIA-A16` even though it has 96 shares.
+floppy's labels probably weren't refreshed after time-slicing was turned on. Nothing in the hub selects on this label,
+so scheduling isn't affected. To look into it, check floppy's `nvidia.com/gpu.replicas` label and its
+`gpu-feature-discovery` pod.
 
 ### MIG: `mig-config`
 
