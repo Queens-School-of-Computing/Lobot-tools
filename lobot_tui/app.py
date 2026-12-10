@@ -1,8 +1,12 @@
 """LobotApp: root Textual application."""
 
+import asyncio
 import os
+import select
 import socket
 import tempfile
+import threading
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +50,7 @@ class LobotApp(App):
                 self.set_timer(delay, self._web_focus)
             # a screen closing takes its text box with it, without a blur: check now and then too
             self.set_interval(0.5, self._keyboard_sync)
+            self._web_watch_start()   # quit when the browser tab is gone
         main = MainScreen(self._collector)
         self.push_screen(main)
         self._collector.start()
@@ -79,6 +84,79 @@ class LobotApp(App):
             from textual import events
 
             self.post_message(events.AppFocus())
+
+    # ── the browser tab is gone: quit, so this copy doesn't run on with no one at it ──
+    # Textual's web driver just stops reading when its input closes, and over ssh without a terminal nothing else
+    # tells it: the copy would run on (in dns-tui, holding the editing lock) until someone killed it.
+    @staticmethod
+    def _proc_stat(pid: int) -> list | None:
+        """/proc/PID/stat's fields after the command name (0 state, 1 ppid, 19 start time); None if it's gone."""
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                return fh.read().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            return None
+
+    def _web_watch_start(self) -> None:
+        """Note the ssh session that ties this copy to its browser tab (the nearest sshd above it), then check every
+        5 s that the tab is still there."""
+        self._web_sshd = None
+        pid = os.getpid()
+        for _ in range(10):
+            stat = self._proc_stat(pid)
+            if stat is None or int(stat[1]) <= 1:
+                break
+            pid = int(stat[1])
+            try:
+                with open(f"/proc/{pid}/comm") as fh:
+                    comm = fh.read().strip()
+            except OSError:
+                break
+            if comm.startswith("sshd"):                  # sshd, or sshd-session in newer OpenSSH
+                parent = self._proc_stat(pid)
+                self._web_sshd = (pid, parent[19]) if parent and len(parent) > 19 else None
+                break
+        # Its own thread, not the app's loop: a write to a connection no one reads can block that loop for good.
+        loop = asyncio.get_running_loop()
+        threading.Thread(target=self._web_watch_loop, args=(loop,), name="web-watch", daemon=True).start()
+
+    def _web_watch_loop(self, loop) -> None:
+        while True:
+            time.sleep(5)
+            why = self._web_check()
+            if why:
+                loop.call_soon_threadsafe(self._web_gone, why)
+                time.sleep(30)                           # quitting hung (the loop blocked on the closed connection)
+                os._exit(0)
+
+    def _web_check(self) -> str:
+        """Why this copy's browser tab is gone, or "" while it's there."""
+        why = ""
+        thread = getattr(self._driver, "_key_thread", None)
+        if thread is not None and thread.ident is not None and not thread.is_alive():
+            why = "its input closed"
+        elif self._web_sshd is not None and ((self._proc_stat(self._web_sshd[0]) or [None] * 20)[19]
+                                             != self._web_sshd[1]):
+            why = "socdocs' ssh session ended"
+        else:
+            try:
+                poll = select.poll()
+                poll.register(1, 0)                      # errors and hang-ups are reported anyway
+                if any(ev & (select.POLLERR | select.POLLHUP) for _, ev in poll.poll(0)):
+                    why = "nothing reads its output"
+            except (OSError, ValueError):
+                pass
+        return why
+
+    def _web_gone(self, why: str) -> None:
+        if getattr(self, "_web_leaving", False):
+            return
+        self._web_leaving = True
+        try:
+            command_log.note(f"lobot-tui: the browser tab is gone ({why}): quitting")
+        except Exception:
+            pass
+        self.exit()
 
     def on_descendant_focus(self, event) -> None:
         self._keyboard_sync()
