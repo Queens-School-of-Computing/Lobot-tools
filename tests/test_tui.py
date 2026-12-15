@@ -403,3 +403,19 @@ async def test_jobs_are_told_who_started_them(sandbox):
         job = app.job_manager.start(app, "who", ["sh", "-c", "echo \"by=$LOBOT_RUN_BY\""], None)
         await pilot.pause(1.0)
         assert f"by={command_log.WHO}" in job.output_lines
+
+
+# ── Status bar: Lobot main on GitHub (lobot_github_live) ─────────────────────
+
+def test_status_bar_github_text():
+    from lobot_github_live import Commit, FileState, Status
+    from lobot_tui.widgets.status_bar import StatusBarWidget
+
+    sha = "a" * 40
+    live = Status("o/r", Commit(sha), [FileState("x.yaml", True)], local_head=sha)
+    assert "aaaaaaa" in StatusBarWidget._github_text(live)
+    assert "✓" in StatusBarWidget._github_text(live)
+
+    stale = Status("o/r", Commit(sha), [FileState("x.yaml", False), FileState("y.yaml", False)], local_head="b" * 40)
+    text = StatusBarWidget._github_text(stale)
+    assert "catching up (2)" in text and "checkout bbbbbbb" in text

@@ -180,6 +180,11 @@ Screen {
     color: $text-muted;
 }
 
+#status-github {
+    width: auto;
+    color: $text-muted;
+}
+
 #status-hint {
     width: auto;
     color: $text-muted;

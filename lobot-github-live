@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# lobot-github-live: which Lobot commit is main on, and is GitHub serving it yet?
+# Usage: lobot-github-live [--wait] [FILE ...]      (details: GITHUB-LIVE.md, or --help)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m lobot_github_live "$@"

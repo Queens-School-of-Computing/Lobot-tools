@@ -32,11 +32,12 @@ REPO="Queens-School-of-Computing/Lobot"
 
 # ── Resolve the commit to apply ──────────────────────────────────────────────
 # raw.githubusercontent.com/.../main can serve a copy up to ~5 minutes stale
-# after a push. Ask the GitHub API which commit main is on, then fetch every
-# file from that exact commit, so all files come from one known commit and none
-# are stale. If the API is unreachable, fall back to main with a warning.
-COMMIT=$(curl -fsSL -H "Accept: application/vnd.github.sha" \
-    "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)
+# after a push. Ask GitHub which commit main is on (git ls-remote: always
+# current, and unlike the GitHub API not limited to 60 requests/hour), then
+# fetch every file from that exact commit, so all files come from one known
+# commit and none are stale. If GitHub can't be asked, fall back to main with a
+# warning. To check or wait for GitHub's .../main URLs, see lobot-github-live.
+COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | cut -f1 || true)
 if [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
     REPO_RAW="https://raw.githubusercontent.com/$REPO/$COMMIT"
     COMMIT_SHORT="${COMMIT:0:7}"
@@ -44,7 +45,7 @@ else
     COMMIT="main"
     COMMIT_SHORT="main (commit unknown)"
     REPO_RAW="https://raw.githubusercontent.com/$REPO/main"
-    echo "[apply-config] WARNING: could not ask GitHub for main's commit; fetching from main," >&2
+    echo "[apply-config] WARNING: could not ask GitHub (git ls-remote) for main's commit; fetching from main," >&2
     echo "[apply-config]          which can be up to ~5 minutes stale after a push." >&2
 fi
 

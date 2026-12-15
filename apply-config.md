@@ -70,15 +70,17 @@ automatic.
 
 ### How It Works
 
-1. **Resolves the commit to apply.** It asks the GitHub API which commit
-   `main` of the Lobot repo is on, prints it (`Lobot commit: a0afd36`), and
+1. **Resolves the commit to apply.** It asks GitHub (`git ls-remote`) which
+   commit `main` of the Lobot repo is on, prints it (`Lobot commit: a0afd36`), and
    downloads every file below from that exact commit. URLs that name a commit
    are never stale, unlike `raw.githubusercontent.com/.../main`, which can
    serve the old file for up to ~5 minutes after a push. So there is no need to
    wait after pushing, and you can see which change you applied. If
    `/opt/Lobot` is checked out at a different commit it says so (run
    `git pull`). If the API can't be reached it falls back to `main` with a
-   warning.
+   warning. To see whether GitHub's own `.../main` URLs have caught up (for
+   things that still read them, like the hub at startup), use
+   `lobot-github-live` ([GITHUB-LIVE.md](GITHUB-LIVE.md)).
 2. **Detects the cluster** from `hostname -f`:
    - hostname contains `lobot-dev` → `dev` cluster, uses `config-dev.yaml.bk`
    - otherwise → `prod` cluster, uses `config-prod.yaml.bk`

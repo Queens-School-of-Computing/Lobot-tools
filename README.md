@@ -14,6 +14,7 @@ Originally developed for the [Queen's School of Computing](https://github.com/Qu
 | `tests/` | Full test suite |
 | `image-pull.sh` / `image-cleanup.sh` | Node image management scripts |
 | `apply-config.sh` | Merges Helm config and applies it to the cluster |
+| `lobot-github-live` | Which commit the Lobot repo's `main` is on, and whether GitHub serves it yet ([GITHUB-LIVE.md](GITHUB-LIVE.md)) |
 | `sync_groups.sh` | Syncs JupyterHub groups from an external source |
 | `lv-manage.sh` | Logical volume management helper |
 | `lobot-collector.service` | Systemd unit for the collector daemon |

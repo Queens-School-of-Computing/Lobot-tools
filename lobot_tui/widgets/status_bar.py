@@ -6,8 +6,16 @@ from textual.app import ComposeResult
 from textual.widget import Widget
 from textual.widgets import Label
 
+from ..config import DEV_MODE
 from ..data.collector import ClusterStateUpdated
 from ..themes import COLOR_CRIT, COLOR_OK, COLOR_WARN
+
+try:  # lives next to lobot_tui in the tools dir (GITHUB-LIVE.md)
+    import lobot_github_live as _github_live
+except ImportError:  # pragma: no cover
+    _github_live = None
+
+GITHUB_CHECK_INTERVAL_S = 300  # git ls-remote + raw fetches; no GitHub API quota used
 
 _SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
@@ -45,6 +53,7 @@ class StatusBarWidget(Widget):
     def compose(self) -> ComposeResult:
         yield Label("", id="status-live")
         yield Label("", id="status-timestamps")
+        yield Label("", id="status-github", markup=True)
         yield Label(
             r" [dim]\[q] quit  \[?] help  \[Tab] focus[/]",  # \[ : "[q]" alone is read as a markup tag
             id="status-hint",
@@ -53,6 +62,35 @@ class StatusBarWidget(Widget):
 
     def on_mount(self) -> None:
         self.set_interval(0.15, self._tick_spinner)
+        if _github_live is not None and not DEV_MODE:
+            self._start_github_check()
+            self.set_interval(GITHUB_CHECK_INTERVAL_S, self._start_github_check)
+
+    # ── Lobot main on GitHub: which commit, and is GitHub serving it yet ──────
+    def _start_github_check(self) -> None:
+        self.run_worker(self._github_check, thread=True, exclusive=True, group="github-live")
+
+    def _github_check(self) -> None:
+        try:
+            st = _github_live.check(details=False)
+            text = self._github_text(st)
+        except Exception:
+            text = "[dim]Lobot main ?[/]  "
+        try:
+            self.app.call_from_thread(self.query_one("#status-github", Label).update, text)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _github_text(st) -> str:
+        short = st.commit.short
+        if st.all_live:
+            text = f"[dim]Lobot[/] {short} [{COLOR_OK}]✓[/]"
+        else:
+            text = f"[dim]Lobot[/] {short} [{COLOR_WARN}]⏳ GitHub catching up ({len(st.stale)})[/]"
+        if st.local_differs:
+            text += f" [{COLOR_WARN}]checkout {st.local_head[:7]}[/]"
+        return text + "  "
 
     def _tick_spinner(self) -> None:
         if not self._live:
