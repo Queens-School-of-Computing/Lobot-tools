@@ -37,7 +37,7 @@ HELM_CONFIG_ENV_LIVE = REPO_DIR / "config-env.yaml"
 JUPYTERHUB_NAMESPACE = "jhub"
 JUPYTERHUB_RELEASE = "jhub"
 JUPYTERHUB_CHART = "jupyterhub/jupyterhub"
-JUPYTERHUB_CHART_VERSION = "4.0.0-beta.2"
+JUPYTERHUB_CHART_VERSION = "4.5.0"
 
 # ── Refresh intervals (seconds) ────────────────────────────────────────────────
 PODS_INTERVAL = 5

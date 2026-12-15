@@ -236,7 +236,7 @@ terminal, so they aren't available there. Setup and troubleshooting: [LOBOT-TUI-
 │ POD              RESOURCE   NODE      IMAGE TAG    CPU  RAM   GPU  AGE     │
 │▶ jupyter-ali11x  miblab     pluto     13.0.2cu…   10   64G    2   3d0h    │
 │  jupyter-busvp52 lobot_a40  kickstart 13.0.2cu…   16  256G    1   8d2h    │
-│  hub-6b6646cb8d  digilab    floppy    4.0.0-beta…  0    0G    0   2d3h    │
+│  hub-6b6646cb8d  digilab    floppy    4.5.0        0    0G    0   2d3h    │
 ├────────────────────────────────────────────────────────────────────────────┤
 │ PODS: [l]logs [x]exec [d]describe [X]delete [f]filter [N]ns [i]lv [E]exp  │
 │ NODES:[n]node filter [r]resource filter [c]cordon [u]uncordon [w]drain …  │
@@ -672,7 +672,7 @@ Runs a full JupyterHub Helm upgrade, applying the current config and restarting 
 ```bash
 helm upgrade --cleanup-on-fail jhub jupyterhub/jupyterhub \
   --namespace jhub \
-  --version 4.0.0-beta.2 \
+  --version 4.5.0 \
   --values /opt/Lobot/config.yaml \
   --values /opt/Lobot/config-env.yaml \
   --timeout 60m

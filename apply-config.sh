@@ -102,20 +102,24 @@ rm -f "$TMPFILE"
 # ── Apply RBAC for spawn-page MIG repartitioning ─────────────────────────────
 # Grants the hub ServiceAccount cluster-scoped access to get/list/watch nodes,
 # list pods, and patch the lobot_blackwell node's MIG label. Idempotent.
+# Fetched to a temp file, not $CLUSTER_DIR: /opt/Lobot is a git checkout of the
+# Lobot repo, and an untracked copy there blocks `git pull` once the file is tracked.
 RBAC_FILE="rbac-mig-repartition.yaml"
+RBAC_TMP=$(mktemp --suffix=.yaml)
 echo "[apply-config] Fetching $REPO_RAW/$RBAC_FILE ..."
-if curl -fsSL "$REPO_RAW/$RBAC_FILE" -o "$CLUSTER_DIR/$RBAC_FILE"; then
+if curl -fsSL "$REPO_RAW/$RBAC_FILE" -o "$RBAC_TMP"; then
     if command -v kubectl >/dev/null 2>&1; then
         echo "[apply-config] Applying $RBAC_FILE ..."
-        kubectl apply -f "$CLUSTER_DIR/$RBAC_FILE"
+        kubectl apply -f "$RBAC_TMP"
     else
-        echo "[apply-config] WARNING: kubectl not found — apply $CLUSTER_DIR/$RBAC_FILE manually." >&2
+        echo "[apply-config] WARNING: kubectl not found — apply $REPO_RAW/$RBAC_FILE manually." >&2
     fi
 else
     echo "[apply-config] WARNING: could not fetch $RBAC_FILE — skipping RBAC apply." >&2
 fi
+rm -f "$RBAC_TMP"
 
 echo "[apply-config] Done. Config written to $OUTPUT"
 echo ""
 echo "Review, then apply with:"
-echo "  cd $CLUSTER_DIR && RELEASE=jhub ; NAMESPACE=jhub ; helm upgrade --cleanup-on-fail \$RELEASE jupyterhub/jupyterhub --namespace \$NAMESPACE --version=4.0.0-beta.2 --values config.yaml --values config-env.yaml --timeout=60m"
+echo "  cd $CLUSTER_DIR && RELEASE=jhub ; NAMESPACE=jhub ; helm upgrade --cleanup-on-fail \$RELEASE jupyterhub/jupyterhub --namespace \$NAMESPACE --version=4.5.0 --values config.yaml --values config-env.yaml --timeout=60m"

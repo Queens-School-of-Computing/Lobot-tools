@@ -486,7 +486,7 @@ kubectl create namespace jhub
 RELEASE=jhub; NAMESPACE=jhub
 helm upgrade --install $RELEASE jupyterhub/jupyterhub \
   --namespace $NAMESPACE \
-  --version=4.0.0-beta.2 \
+  --version=4.5.0 \
   --values /opt/Lobot/config_hubonly.yaml.bk \
   --timeout=60m
 
@@ -494,7 +494,7 @@ helm upgrade --install $RELEASE jupyterhub/jupyterhub \
 RELEASE=jhub; NAMESPACE=jhub
 helm upgrade --cleanup-on-fail $RELEASE jupyterhub/jupyterhub \
   --namespace $NAMESPACE \
-  --version=4.0.0-beta.2 \
+  --version=4.5.0 \
   --values /opt/Lobot/config.yaml \
   --values /opt/Lobot/config-env.yaml \
   --timeout=60m

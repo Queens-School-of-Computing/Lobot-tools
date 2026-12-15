@@ -160,7 +160,7 @@ clusterrolebinding.rbac.authorization.k8s.io/lobot-mig-repartition unchanged
 [apply-config] Done. Config written to /opt/Lobot/config.yaml
 
 Review, then apply with:
-  cd /opt/Lobot && RELEASE=jhub ; NAMESPACE=jhub ; helm upgrade --cleanup-on-fail $RELEASE jupyterhub/jupyterhub --namespace $NAMESPACE --version=4.0.0-beta.2 --values config.yaml --values config-env.yaml --timeout=60m
+  cd /opt/Lobot && RELEASE=jhub ; NAMESPACE=jhub ; helm upgrade --cleanup-on-fail $RELEASE jupyterhub/jupyterhub --namespace $NAMESPACE --version=4.5.0 --values config.yaml --values config-env.yaml --timeout=60m
 ```
 
 ---
@@ -189,7 +189,7 @@ grep -n 'xxx' /opt/Lobot/config.yaml
 cd /opt/Lobot
 RELEASE=jhub ; NAMESPACE=jhub ; helm upgrade --cleanup-on-fail $RELEASE \
   jupyterhub/jupyterhub --namespace $NAMESPACE \
-  --version=4.0.0-beta.2 --values config.yaml --values config-env.yaml --timeout=60m
+  --version=4.5.0 --values config.yaml --values config-env.yaml --timeout=60m
 ```
 
 ---
