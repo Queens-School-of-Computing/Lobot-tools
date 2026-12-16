@@ -1,0 +1,35 @@
+# NVIDIA GPU Operator Helm values for prod (lobot).
+#
+# Only the deliberate settings. Found on 2026-12-16 (K8S-UPGRADE-2026-12.md, Phase 2):
+# - Prod's release (gpu-operator-1727196360) had a full copy of the 25.10.0 chart values as "user values",
+#   pinning every component version. Compared with the 25.10.0 defaults, only the two driver settings below
+#   differed; the rest are dropped so each upgrade brings its own component versions.
+# - The live ClusterPolicy had three `kubectl patch` edits that Helm didn't know about (time-slicing, the Blackwell
+#   MIG config, OnDelete), which a `helm upgrade` would have reverted.
+# Use with: helm upgrade <release> nvidia/gpu-operator -n gpu-operator --version <v> -f values-prod.yaml
+#           --disable-openapi-validation   (no --reuse-values)
+# Change the ClusterPolicy through this file from now on, not with kubectl patch.
+
+driver:
+  # Drivers are installed on the host with apt (and held), not by the operator.
+  enabled: false
+  upgradePolicy:
+    autoUpgrade: false
+
+devicePlugin:
+  config:
+    # GPU time-slicing; the ConfigMap is created by hand (see lobot_gpu_timeslicing_mig.md).
+    # Nodes pick a profile with the label nvidia.com/device-plugin.config (floppy, lobot-a16-1: a16).
+    name: time-slicing-config-fine
+
+migManager:
+  config:
+    # Custom MIG profiles for the Blackwell nodes (duotronic: all-1g.24gb), created by hand.
+    # Nodes pick a profile with the label nvidia.com/mig.config.
+    name: mig-config
+
+daemonsets:
+  # The GPU agents on each node (device plugin, toolkit, DCGM, MIG manager, validator) update only when their pod
+  # is deleted or the node restarts, so an operator upgrade doesn't disrupt GPU pods on every node at once.
+  # New agent versions arrive per node during the Phase 3b drain and reboot.
+  updateStrategy: OnDelete
