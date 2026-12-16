@@ -1,0 +1,15 @@
+# NVIDIA GPU Operator Helm values for lobot-dev.
+#
+# These were live `kubectl patch` edits to the ClusterPolicy, not Helm values, so a `helm upgrade` would have
+# reverted them. Found on 2026-12-16 by diffing the live ClusterPolicy against `helm get manifest`
+# (K8S-UPGRADE-2026-12.md, Phase 2). Use with: helm upgrade <release> nvidia/gpu-operator -f values-dev.yaml ...
+# Change the ClusterPolicy through this file from now on, not with kubectl patch.
+
+driver:
+  # Drivers are installed on the host with apt (and held), not by the operator.
+  enabled: false
+
+devicePlugin:
+  config:
+    # GPU time-slicing; the ConfigMap is created by hand (see lobot_gpu_timeslicing_mig.md).
+    name: time-slicing-config-fine
