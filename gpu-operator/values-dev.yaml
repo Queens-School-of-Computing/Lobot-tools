@@ -2,7 +2,7 @@
 #
 # These were live `kubectl patch` edits to the ClusterPolicy, not Helm values, so a `helm upgrade` would have
 # reverted them. Found on 2026-12-16 by diffing the live ClusterPolicy against `helm get manifest`
-# (K8S-UPGRADE-2026-12.md, Phase 2). Use with: helm upgrade <release> nvidia/gpu-operator -f values-dev.yaml ...
+# (Kubernetes 1.36 upgrade runbook, Phase 2). Use with: helm upgrade <release> nvidia/gpu-operator -f values-dev.yaml ...
 # Change the ClusterPolicy through this file from now on, not with kubectl patch.
 
 driver:

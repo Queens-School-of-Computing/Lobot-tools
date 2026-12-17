@@ -316,7 +316,7 @@ kubectl patch clusterpolicies.nvidia.com/cluster-policy \
 2026-12-16 the ClusterPolicy settings we change live in `gpu-operator/values-dev.yaml` and `values-prod.yaml` in this
 repo. Change them there and apply with `helm upgrade <release> nvidia/gpu-operator -n gpu-operator --version <current>
 -f /opt/Lobot/tools/gpu-operator/values-<env>.yaml`. If you do patch live in a hurry, add the same setting to the
-values file straight away. See K8S-UPGRADE-2026-12.md, Phase 2.
+values file straight away. See the Kubernetes 1.36 upgrade runbook (tech staff), Phase 2.
 
 ---
 

@@ -1,6 +1,6 @@
 # NVIDIA GPU Operator Helm values for prod (lobot).
 #
-# Only the deliberate settings. Found on 2026-12-16 (K8S-UPGRADE-2026-12.md, Phase 2):
+# Only the deliberate settings. Found on 2026-12-16 (Kubernetes 1.36 upgrade runbook, Phase 2):
 # - Prod's release (gpu-operator-1727196360) had a full copy of the 25.10.0 chart values as "user values",
 #   pinning every component version. Compared with the 25.10.0 defaults, only the two driver settings below
 #   differed; the rest are dropped so each upgrade brings its own component versions.
