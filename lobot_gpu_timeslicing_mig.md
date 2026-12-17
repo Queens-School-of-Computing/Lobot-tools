@@ -1,7 +1,7 @@
 # Lobot GPU Sharing: Time-Slicing & MIG Configuration
 
 **Cluster:** Lobot (lobot.cs.queensu.ca)
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-17
 
 ---
 
@@ -13,6 +13,7 @@ Lobot uses two GPU sharing strategies depending on the hardware:
 |---|---|---|---|
 | Time-slicing (`a16`, 4 replicas) | NVIDIA A16 (16GB × 4 per card) | `floppy` (lab `digilab`, 24 GPUs) | 96 (`nvidia.com/gpu`) |
 | Time-slicing (`a16`, 4 replicas) | NVIDIA A16 | `lobot-a16-1` (lab `lobot_a16`, 2 GPUs) | 8 (`nvidia.com/gpu`) |
+| Time-slicing (`h100`, 4 replicas) | NVIDIA H100 NVL (96GB) | `netfusion` (lab `gandslab`, 2 GPUs) | 8 (`nvidia.com/gpu`) |
 | None (whole GPUs) | NVIDIA A16 | `newtek` (lab `edemsmithbusiness`, 4 GPUs) | 4 (`nvidia.com/gpu`) |
 | MIG (`all-1g.24gb`) | RTX PRO 6000 Blackwell 96GB | `duotronic` | 8 (`nvidia.com/gpu`) |
 | MIG (`all-2g.48gb`) | RTX PRO 6000 Blackwell 96GB | `metroidblackwelltest` | 12 (`nvidia.com/gpu`) |
@@ -43,11 +44,27 @@ data:
         resources:
         - name: nvidia.com/gpu
           replicas: 4
+  h100: |-
+    version: v1
+    flags:
+      migStrategy: none
+    sharing:
+      timeSlicing:
+        resources:
+        - name: nvidia.com/gpu
+          replicas: 4
 ```
 
 Each key in `data` is a named profile. The node label `nvidia.com/device-plugin.config=<key>` selects which profile applies to that node. `replicas: 4` on an A16 node with 24 physical GPUs yields 96 allocatable slices.
 
 To add a new time-slicing profile, add a new key to this ConfigMap and label the target node accordingly.
+
+**`h100` (netfusion, added 2026-12-17).** gandslab used to offer "Share All GPUs with other sessions": the hub requested
+`nvidia.com/gpu: 0` and relied on the image's `NVIDIA_VISIBLE_DEVICES=all` to expose every GPU anyway. GPU Operator 26.x
+hands GPUs over through CDI, which exposes only the devices the device plugin allocated, so after the 2026-12-17
+upgrade that option gave no GPU at all. Time-slicing replaces it: every gandslab GPU request is now a share, and the
+`-1` option is gone from `assets/labs.yaml` in the Lobot repo. The `-1` handling in the hub's `config.yaml.bk` is still
+there (devlab on dev offers it), but it no longer gives a GPU on either cluster.
 
 ### How time-sliced shares are handed out
 

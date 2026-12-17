@@ -19,7 +19,7 @@ driver:
 devicePlugin:
   config:
     # GPU time-slicing; the ConfigMap is created by hand (see lobot_gpu_timeslicing_mig.md).
-    # Nodes pick a profile with the label nvidia.com/device-plugin.config (floppy, lobot-a16-1: a16).
+    # Nodes pick a profile with the label nvidia.com/device-plugin.config (floppy, lobot-a16-1: a16; netfusion: h100).
     name: time-slicing-config-fine
 
 migManager:
